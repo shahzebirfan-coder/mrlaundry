@@ -391,10 +391,13 @@ async function printElement(elementOrSelector, options) {
   let paper = '80', marginMm = 2, printableMm = 72, isThermal = true;
   try {
     const st = (typeof DB !== 'undefined' && DB.settings) ? DB.settings() : {};
-    paper = String(st.invoicePaper || '80') === '58' ? '58' : '80';
+    const requestedThermalPaper = options.thermalPaper || st.invoicePaper || '80';
+    paper = String(requestedThermalPaper) === '58' ? '58' : '80';
     printableMm = paper === '58' ? 48 : 72;
     marginMm = (st.invoiceMarginMm != null) ? Math.max(0, Math.min(10, +st.invoiceMarginMm)) : 2;
-    isThermal = (options.paper !== 'laser') && (String(st.invoicePaper || '').toLowerCase() !== 'laser');
+    isThermal = options.forceThermalRoll === true
+      ? true
+      : (options.paper !== 'laser') && (String(st.invoicePaper || '').toLowerCase() !== 'laser');
   } catch (e) {}
   if (isThermal) thermalCleanTextNodes(clone);
 
@@ -512,7 +515,7 @@ async function printElement(elementOrSelector, options) {
 
   // Step 5: Open one print window for this action. Print Both contains both
   // copy slips in the same document and therefore needs only one print dialog.
-  const win = window.open('', '_blank', 'width=420,height=700');
+  const win = options.targetWindow || window.open('', '_blank', 'width=420,height=700');
   if (!win || win.closed) { alert('Please allow popups for printing!'); return; }
 
   const printDoc = `<!DOCTYPE html><html><head><meta charset="UTF-8">

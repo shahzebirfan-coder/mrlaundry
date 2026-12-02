@@ -6,31 +6,33 @@ function renderLedger() {
     <h1 class="page-title">💰 Customer Payment Ledger</h1>
     <p class="page-sub">Track every customer's billed amount, payments received, and outstanding dues.</p>
 
-    <div class="filter-bar">
-      <input id="ledSearch" placeholder="🔍 Search by name, phone, or loyalty card..." style="flex:1;min-width:240px;" value="${escapeHtml(ledgerFilter.search)}"/>
-      <label style="display:flex;align-items:center;gap:6px;padding:8px 12px;background:var(--surface);border:1px solid var(--border);border-radius:8px;cursor:pointer;">
+    <div class="filter-bar ledger-filter-bar">
+      <input id="ledSearch" class="ledger-search" placeholder="🔍 Search by name, phone, or loyalty card..." value="${escapeHtml(ledgerFilter.search)}"/>
+      <label class="ledger-due-toggle">
         <input type="checkbox" id="onlyDue" ${ledgerFilter.onlyDue?'checked':''}/> 🔴 Only customers with dues
       </label>
-      <button class="btn btn-secondary" id="exportLedger">📥 Export CSV</button>
+      <button class="btn btn-secondary ledger-export-btn" id="exportLedger">📥 Export CSV</button>
     </div>
 
     <div id="ledgerSummary"></div>
 
-    <div class="card" style="padding:0;overflow:hidden;">
-      <table class="tbl">
-        <thead><tr>
-          <th>Customer</th>
-          <th>Phone</th>
-          <th>⭐ Loyalty</th>
-          <th>Orders</th>
-          <th>Total Billed</th>
-          <th>Total Paid</th>
-          <th>Outstanding</th>
-          <th>Last Order</th>
-          <th>Actions</th>
-        </tr></thead>
-        <tbody id="ledgerBody"></tbody>
-      </table>
+    <div class="card ledger-table-card" style="padding:0;">
+      <div class="ledger-table-wrap" role="region" aria-label="Customer balance details" tabindex="0">
+        <table class="tbl ledger-table">
+          <thead><tr>
+            <th>Customer</th>
+            <th>Phone</th>
+            <th>⭐ Loyalty</th>
+            <th>Orders</th>
+            <th>Total Billed</th>
+            <th>Total Paid</th>
+            <th>Outstanding</th>
+            <th>Last Order</th>
+            <th>Actions</th>
+          </tr></thead>
+          <tbody id="ledgerBody"></tbody>
+        </table>
+      </div>
     </div>
   `;
   $('#app').innerHTML = renderLayout('ledger', content);
@@ -85,7 +87,7 @@ function renderLedgerBody() {
   const dueCustomers = list.filter(r => r.due > 0).length;
 
   $('#ledgerSummary').innerHTML = `
-    <div class="grid-stats" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:16px;">
+    <div class="grid-stats ledger-summary-grid">
       <div class="stat-card"><div class="ic b4">👥</div><div><div class="lbl">Customers Shown</div><div class="val">${list.length}</div></div></div>
       <div class="stat-card"><div class="ic b1">🧾</div><div><div class="lbl">Total Billed</div><div class="val">${fmtMoney(totalBilled)}</div></div></div>
       <div class="stat-card"><div class="ic b2">✅</div><div><div class="lbl">Total Received</div><div class="val" style="color:var(--success);">${fmtMoney(totalPaid)}</div></div></div>
@@ -102,18 +104,20 @@ function renderLedgerBody() {
   $('#ledgerBody').innerHTML = list.map(r => {
     const c = r.customer;
     return `<tr>
-      <td><b>${escapeHtml(c.name)}</b></td>
-      <td>${escapeHtml(c.phone || '-')}</td>
-      <td>${c.loyaltyActive ? `<span class="badge paid">⭐ ${escapeHtml(c.loyaltyNo)}</span>` : '-'}</td>
-      <td>${r.orderCount}</td>
-      <td><b>${fmtMoney(r.billed)}</b></td>
-      <td style="color:var(--success);">${fmtMoney(r.paid)}</td>
-      <td><b style="color:${r.due>0?'var(--danger)':'var(--success)'};font-size:14px;">${fmtMoney(r.due)}</b></td>
-      <td>${r.lastOrderDate ? fmtDateShort(r.lastOrderDate) : '-'}</td>
-      <td style="white-space:nowrap;">
-        <button class="btn btn-secondary btn-sm" data-act="view" data-id="${c.id}">📜 Ledger</button>
-        ${r.due > 0 ? `<button class="btn btn-success btn-sm" data-act="collect" data-id="${c.id}">💰 Collect</button>` : ''}
-        ${c.phone ? `<button class="btn btn-secondary btn-sm" data-act="remind" data-id="${c.id}">📱 Remind</button>` : ''}
+      <td data-label="Customer"><b>${escapeHtml(c.name)}</b></td>
+      <td data-label="Phone">${escapeHtml(c.phone || '-')}</td>
+      <td data-label="Loyalty">${c.loyaltyActive ? `<span class="badge paid">⭐ ${escapeHtml(c.loyaltyNo)}</span>` : '-'}</td>
+      <td data-label="Orders">${r.orderCount}</td>
+      <td data-label="Total Billed"><b>${fmtMoney(r.billed)}</b></td>
+      <td data-label="Total Paid" style="color:var(--success);">${fmtMoney(r.paid)}</td>
+      <td data-label="Outstanding"><b style="color:${r.due>0?'var(--danger)':'var(--success)'};font-size:14px;">${fmtMoney(r.due)}</b></td>
+      <td data-label="Last Order">${r.lastOrderDate ? fmtDateShort(r.lastOrderDate) : '-'}</td>
+      <td data-label="Actions" class="ledger-row-actions">
+        <div class="ledger-action-buttons">
+          <button class="btn btn-secondary btn-sm" data-act="view" data-id="${c.id}">📜 Ledger</button>
+          ${r.due > 0 ? `<button class="btn btn-success btn-sm" data-act="collect" data-id="${c.id}">💰 Collect</button>` : ''}
+          ${c.phone ? `<button class="btn btn-secondary btn-sm" data-act="remind" data-id="${c.id}">📱 Remind</button>` : ''}
+        </div>
       </td>
     </tr>`;
   }).join('');
@@ -140,15 +144,16 @@ function openCustomerLedger(custId) {
     const credit = o.paid || 0;
     runningBalance += debit - credit;
     const invNo = o.invoiceNo ? `INV-${o.invoiceNo}` : '#' + o.id.slice(-6).toUpperCase();
+    const itemCount = Array.isArray(o.items) ? o.items.length : 0;
     return `<tr>
-      <td>${fmtDateShort(o.createdAt)}</td>
-      <td><b>${escapeHtml(invNo)}</b></td>
-      <td>${o.items.length} items / ${getOrderTotalPieces(o)} pcs</td>
-      <td><span class="badge ${o.status}">${o.status}</span></td>
-      <td style="text-align:right;color:var(--danger);">${fmtMoney(debit)}</td>
-      <td style="text-align:right;color:var(--success);">${fmtMoney(credit)}</td>
-      <td style="text-align:right;"><b style="color:${runningBalance>0?'var(--danger)':'var(--success)'};">${fmtMoney(runningBalance)}</b></td>
-      <td><button class="btn btn-secondary btn-sm" onclick="closeModal();openInvoice('${o.id}')">👁️</button></td>
+      <td data-label="Date">${fmtDateShort(o.createdAt)}</td>
+      <td data-label="Invoice"><b>${escapeHtml(invNo)}</b></td>
+      <td data-label="Items">${itemCount} items / ${getOrderTotalPieces(o)} pcs</td>
+      <td data-label="Status"><span class="badge ${escapeHtml(o.status || 'pending')}">${escapeHtml(o.status || 'pending')}</span></td>
+      <td data-label="Debit (Billed)" style="text-align:right;color:var(--danger);">${fmtMoney(debit)}</td>
+      <td data-label="Credit (Paid)" style="text-align:right;color:var(--success);">${fmtMoney(credit)}</td>
+      <td data-label="Balance" style="text-align:right;"><b style="color:${runningBalance>0?'var(--danger)':'var(--success)'};">${fmtMoney(runningBalance)}</b></td>
+      <td data-label="View Invoice"><button class="btn btn-secondary btn-sm" onclick="closeModal();openInvoice('${o.id}')">👁️ View</button></td>
     </tr>`;
   }).join('') || `<tr><td colspan="8" class="empty"><div class="emoji">📭</div><p>No orders yet</p></td></tr>`;
 
@@ -167,7 +172,8 @@ function openCustomerLedger(custId) {
           ${c.address?`<div>🏠 ${escapeHtml(c.address)}</div>`:''}
         </div>
       </div>
-      <div style="display:flex;gap:8px;">
+      <div class="ledger-header-actions">
+        <button class="btn btn-primary" id="btnPrintLedger" type="button">🖨️ Print Thermal Statement</button>
         ${totalDue > 0 ? `<button class="btn btn-warning" id="btnConsolidated" style="padding:6px 12px;font-size:13px;font-weight:bold;">🧾 Print Consolidated Bill</button>` : ''}
         ${c.isB2B ? `<button class="btn btn-primary" id="btnGenB2B" style="padding:6px 12px;font-size:13px;font-weight:bold;">📄 Generate Monthly Statement</button>` : ''}
       </div>
@@ -180,23 +186,163 @@ function openCustomerLedger(custId) {
       <div class="stat-card" style="padding:12px;"><div><div class="lbl">Outstanding</div><div class="val" style="font-size:16px;color:${totalDue>0?'var(--danger)':'var(--success)'};">${fmtMoney(totalDue)}</div></div></div>
     </div>
 
-    <table class="tbl">
-      <thead><tr>
-        <th>Date</th><th>Invoice</th><th>Items</th><th>Status</th>
-        <th style="text-align:right;">Debit (Billed)</th>
-        <th style="text-align:right;">Credit (Paid)</th>
-        <th style="text-align:right;">Balance</th>
-        <th></th>
-      </tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
+    <div class="ledger-detail-table-wrap" role="region" aria-label="Customer invoice history" tabindex="0">
+      <table class="tbl ledger-detail-table">
+        <thead><tr>
+          <th>Date</th><th>Invoice</th><th>Items</th><th>Status</th>
+          <th style="text-align:right;">Debit (Billed)</th>
+          <th style="text-align:right;">Credit (Paid)</th>
+          <th style="text-align:right;">Balance</th>
+          <th></th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
 
     <div class="modal-footer">
       ${totalDue > 0 ? `<button class="btn btn-success" onclick="closeModal();openCollectPayment('${custId}')">💰 Collect Payment</button>` : ''}
       ${c.phone ? `<button class="btn btn-secondary" onclick="closeModal();sendDueReminder('${custId}')">📱 WhatsApp Reminder</button>` : ''}
       <button class="btn btn-ghost" onclick="closeModal()">Close</button>
     </div>
-  `, { large: true });
+  `, { large: true, onOpen(m) {
+    const printBtn = $('#btnPrintLedger', m);
+    if (printBtn) printBtn.onclick = () => printCustomerLedgerStatement(custId);
+  }});
+}
+
+/* ===== Thermal customer account statement ===== */
+function buildLedgerPrintInvoice(order) {
+  const items = Array.isArray(order && order.items) ? order.items : [];
+  const invoiceNo = order && order.invoiceNo
+    ? `INV-${order.invoiceNo}`
+    : '#' + String(order && order.id || '').slice(-6).toUpperCase();
+  const total = Number(order && order.total) || 0;
+  const paid = Math.max(0, Number(order && order.paid) || 0);
+  const due = Math.max(0, order && order.due != null
+    ? Number(order.due) || 0
+    : total - paid);
+  const subtotal = Number(order && order.subtotal);
+  const discount = Math.max(0, Number(order && order.discount) || 0);
+  const tax = Math.max(0, Number(order && order.tax) || 0);
+  const serviceTypes = { hanger: 'Hanger', fold: 'Fold', both: 'Hanger / Fold' };
+  const service = serviceTypes[String(order && order.deliveryType || '').toLowerCase()] || '';
+  const status = String(order && order.status || 'pending').replace(/[_-]+/g, ' ');
+  const itemHtml = items.length ? items.map(item => {
+    const qty = Math.max(0, Number(item && item.qty) || 0);
+    const price = Math.max(0, Number(item && item.price) || 0);
+    const lineTotal = item && item.lineTotal != null && Number.isFinite(Number(item.lineTotal))
+      ? Number(item.lineTotal)
+      : qty * price;
+    const pieces = getPiecesPerItem(item);
+    const piecesNote = pieces > 1 ? ` · ${qty * pieces} pcs` : '';
+    return `
+      <div style="padding:4px 0;border-bottom:1px dotted #aaa;">
+        <div style="font-weight:700;overflow-wrap:anywhere;">${escapeHtml(item && item.name || 'Item')}</div>
+        <div style="display:flex;justify-content:space-between;gap:6px;font-size:10px;">
+          <span style="min-width:0;overflow-wrap:anywhere;">${qty} × ${fmtMoney(price)}${piecesNote}</span>
+          <b style="white-space:nowrap;">${fmtMoney(lineTotal)}</b>
+        </div>
+      </div>`;
+  }).join('') : '<div style="padding:4px 0;color:#555;">No item details saved</div>';
+
+  return `
+    <section style="padding:7px 0;border-bottom:1px dashed #000;page-break-inside:avoid;break-inside:avoid;">
+      <div style="display:flex;justify-content:space-between;gap:6px;font-weight:900;">
+        <span style="overflow-wrap:anywhere;">${escapeHtml(invoiceNo)}</span>
+        <span style="white-space:nowrap;">${escapeHtml(fmtDateShort(order && (order.createdAt || order.bookingDate)))}</span>
+      </div>
+      <div style="font-size:10px;margin:2px 0 4px;color:#222;">
+        ${service ? `Service: ${escapeHtml(service)} · ` : ''}${escapeHtml(status)} · ${items.length} item(s) · ${getOrderTotalPieces(order)} pcs
+        ${order && order.deliveryDate ? `<br>Delivery: ${escapeHtml(fmtDateShort(order.deliveryDate))}` : ''}
+      </div>
+      ${itemHtml}
+      <div style="margin-top:4px;font-size:10px;">
+        ${Number.isFinite(subtotal) && subtotal !== total ? `<div style="display:flex;justify-content:space-between;gap:6px;"><span>Subtotal</span><span>${fmtMoney(subtotal)}</span></div>` : ''}
+        ${discount > 0 ? `<div style="display:flex;justify-content:space-between;gap:6px;"><span>Discount</span><span>-${fmtMoney(discount)}</span></div>` : ''}
+        ${tax > 0 ? `<div style="display:flex;justify-content:space-between;gap:6px;"><span>Tax</span><span>${fmtMoney(tax)}</span></div>` : ''}
+        <div style="display:flex;justify-content:space-between;gap:6px;font-weight:800;border-top:1px dotted #777;padding-top:3px;margin-top:2px;">
+          <span>Invoice Total</span><span>${fmtMoney(total)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:6px;"><span>Paid</span><span>${fmtMoney(paid)}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:6px;font-weight:800;"><span>Balance Due</span><span>${fmtMoney(due)}</span></div>
+      </div>
+    </section>`;
+}
+
+function printCustomerLedgerStatement(custId) {
+  const customer = DB.get('customers', custId);
+  if (!customer) { toast('Customer not found', 'error'); return; }
+  if (typeof printElement !== 'function') { toast('Print helper not loaded. Refresh page.', 'error'); return; }
+
+  const orders = DB.all('orders')
+    .filter(order => order.customerId === custId)
+    .sort((a, b) => (Date.parse(a.createdAt || a.bookingDate) || 0) - (Date.parse(b.createdAt || b.bookingDate) || 0));
+  const settings = DB.settings() || {};
+  const shopName = settings.shopName || 'Laundry';
+  const totalBilled = orders.reduce((sum, order) => sum + (Number(order.total) || 0), 0);
+  const totalPaid = orders.reduce((sum, order) => sum + Math.max(0, Number(order.paid) || 0), 0);
+  const totalDue = orders.reduce((sum, order) => {
+    const due = order.due != null ? Number(order.due) || 0 : (Number(order.total) || 0) - (Number(order.paid) || 0);
+    return sum + Math.max(0, due);
+  }, 0);
+  const generatedOn = fmtDateShort(new Date().toISOString());
+  const invoiceSections = orders.length
+    ? orders.map(buildLedgerPrintInvoice).join('')
+    : '<div style="padding:12px 0;text-align:center;">No invoices recorded for this customer.</div>';
+
+  const printRoot = document.createElement('div');
+  printRoot.innerHTML = `
+    <div class="print-slip">
+      <div class="invoice-page thermal-ledger-statement" style="width:100%;max-width:100%;font-family:Arial,'Helvetica Neue',sans-serif;font-size:11px;line-height:1.3;color:#000;background:#fff;overflow-wrap:anywhere;">
+        <header style="text-align:center;border-bottom:1.5px dashed #000;padding:0 0 6px;margin-bottom:6px;">
+          <div style="font-size:16px;font-weight:900;line-height:1.2;">${escapeHtml(shopName)}</div>
+          ${settings.address ? `<div style="font-size:10px;margin-top:2px;">${escapeHtml(settings.address)}</div>` : ''}
+          ${settings.phone ? `<div style="font-size:10px;margin-top:2px;">${escapeHtml(settings.phone)}</div>` : ''}
+          <div style="font-size:12px;font-weight:900;letter-spacing:.4px;margin-top:5px;">CUSTOMER ACCOUNT STATEMENT</div>
+        </header>
+        <div style="font-size:10px;margin-bottom:6px;">
+          <div><b>Customer:</b> ${escapeHtml(customer.name || 'Customer')}</div>
+          <div><b>Phone:</b> ${escapeHtml(customer.phone || '-')}</div>
+          ${customer.loyaltyNo ? `<div><b>Loyalty:</b> ${escapeHtml(customer.loyaltyNo)}</div>` : ''}
+          <div><b>Printed:</b> ${escapeHtml(generatedOn)} · <b>Invoices:</b> ${orders.length}</div>
+        </div>
+        <div style="border-top:1px dashed #000;border-bottom:1px dashed #000;padding:5px 0;margin-bottom:2px;font-size:10px;">
+          <div style="display:flex;justify-content:space-between;gap:6px;"><b>Total Billed</b><b>${fmtMoney(totalBilled)}</b></div>
+          <div style="display:flex;justify-content:space-between;gap:6px;"><b>Total Received</b><b>${fmtMoney(totalPaid)}</b></div>
+          <div style="display:flex;justify-content:space-between;gap:6px;font-size:12px;"><b>Outstanding Balance</b><b>${fmtMoney(totalDue)}</b></div>
+        </div>
+        ${invoiceSections}
+        <footer style="border-top:1px dashed #000;padding-top:6px;margin-top:4px;text-align:center;font-size:9px;">
+          This statement lists recorded invoices, payments, and current balances.
+        </footer>
+      </div>
+    </div>`;
+
+  // Open synchronously from the button click so Chrome does not block the
+  // print window after the async thermal-measurement step begins.
+  const printWindow = window.open('', '_blank', 'width=420,height=700');
+  if (!printWindow || printWindow.closed) { toast('Please allow popups for printing', 'error'); return; }
+
+  try {
+    const printResult = printElement(printRoot, {
+      title: `Customer Statement - ${customer.name || 'Customer'}`,
+      thermalRoll: true,
+      forceThermalRoll: true,
+      thermalPaper: '80',
+      targetWindow: printWindow
+    });
+    if (printResult && typeof printResult.catch === 'function') {
+      printResult.catch(error => {
+        if (!printWindow.closed) printWindow.close();
+        console.error('[Ledger] Thermal statement print failed:', error);
+        toast('Could not prepare the customer statement for printing', 'error');
+      });
+    }
+  } catch (error) {
+    if (!printWindow.closed) printWindow.close();
+    console.error('[Ledger] Thermal statement print failed:', error);
+    toast('Could not prepare the customer statement for printing', 'error');
+  }
 }
 
 /* ===== Collect payment — applies to oldest dues first ===== */
