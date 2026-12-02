@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Laundry POS — Order Tracker</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Noto+Naskh+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/style.css" />
-  <link rel="stylesheet" href="assets/css/responsive.css" />
+  <link rel="stylesheet" href="assets/css/style.css?v=20261122.002" />
+  <link rel="stylesheet" href="assets/css/responsive.css?v=20261122.004" />
   <link rel="icon" href="assets/img/logo.jpeg" />
   <meta name="theme-color" content="#4f7cff"/>
   <style>
@@ -735,6 +735,92 @@
       .portal-modal { padding: 20px; border-radius: 18px; }
       .portal-modal .form-row { grid-template-columns: 1fr; }
     }
+
+    /* Mobile-first layout hardening: keep every portal action inside the viewport. */
+    html, body { width: 100%; min-width: 0; -webkit-text-size-adjust: 100%; }
+    .portal-wrap {
+      width: 100%;
+      min-height: 100vh;
+      min-height: 100dvh;
+      overscroll-behavior-y: contain;
+    }
+    .portal-container { width: 100%; min-width: 0; max-width: 760px; }
+    .portal-topbar { min-width: 0; flex-wrap: wrap; }
+    .portal-topbar > button { flex: 1 1 125px; min-width: 0; justify-content: center; }
+    .portal-card, .tracker, .items-section, .contact-shop { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+    .portal-header, .portal-header > * { max-width: 100%; overflow-wrap: anywhere; }
+
+    @media (max-width: 600px) {
+      .portal-wrap {
+        padding-top: max(10px, env(safe-area-inset-top));
+        padding-right: max(8px, env(safe-area-inset-right));
+        padding-bottom: calc(30px + env(safe-area-inset-bottom));
+        padding-left: max(8px, env(safe-area-inset-left));
+      }
+      .portal-container { width: 100%; }
+      .portal-topbar { gap: 8px; margin-bottom: 8px; }
+      .portal-topbar > button { min-height: 44px; padding: 10px 12px; font-size: 12px; }
+      .portal-header { padding: 16px 0 20px; }
+      .portal-header h1 { font-size: clamp(22px, 7vw, 28px); line-height: 1.2; overflow-wrap: anywhere; }
+      .portal-header p { font-size: 14px; }
+      .portal-card { padding: clamp(14px, 4vw, 18px); border-radius: 16px; }
+      .quick-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .quick-action { min-width: 0; padding: 14px 8px; font-size: 12px; overflow-wrap: anywhere; }
+      .quick-action .qa-icon { font-size: 25px; }
+      .portal-tab { gap: 4px; padding: 4px; border-radius: 12px; }
+      .portal-tab button { min-width: 0; min-height: 44px; padding: 10px 6px; font-size: 12px; line-height: 1.25; overflow-wrap: anywhere; }
+      .big-input { width: 100%; min-width: 0; padding: 14px 12px; font-size: 16px; }
+      .big-btn { min-height: 48px; padding: 14px 12px; font-size: 15px; }
+      .summary-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 8px; }
+      .summary-cards .card-num { min-width: 0; padding: 12px 8px; }
+      .summary-cards .card-num .l { overflow-wrap: anywhere; font-size: 10px; }
+      .summary-cards .card-num .v { font-size: clamp(18px, 6vw, 22px); overflow-wrap: anywhere; }
+      .tracker { padding: clamp(12px, 4vw, 18px); border-radius: 16px; }
+      .tracker-header > div { min-width: 0; }
+      .tracker-inv { font-size: 18px; overflow-wrap: anywhere; }
+      .timeline { flex-wrap: nowrap; gap: 4px; max-width: 100%; overflow-x: auto; overflow-y: visible; padding: 12px 4px 16px; touch-action: pan-x; scrollbar-width: thin; }
+      .step { flex: 1 0 54px; min-width: 54px; }
+      .step .dot { width: 40px; height: 40px; font-size: 18px; }
+      .step .label { font-size: 9px; line-height: 1.2; }
+      .connector { flex: 1 0 8px; min-width: 8px; margin-top: -24px; margin-bottom: 24px; }
+      .tracker-info { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 8px; }
+      .info-card { min-width: 0; padding: 11px 6px; }
+      .info-card .val { overflow-wrap: anywhere; font-size: 15px; }
+      .ready-banner { padding: 15px 28px; font-size: 14px; overflow-wrap: anywhere; }
+      .items-section { padding: 10px; }
+      .items-section table { width: 100%; table-layout: fixed; }
+      .items-section td { min-width: 0; overflow-wrap: anywhere; word-break: break-word; padding: 7px 3px; }
+      .items-section td:first-child { width: 52px; }
+      .items-section td:nth-child(3) { white-space: nowrap; }
+      .items-section td:last-child { white-space: normal; overflow-wrap: anywhere; }
+      .order-actions button { flex: 1 1 135px !important; min-width: 0 !important; min-height: 44px; }
+      .portal-modal-backdrop { align-items: flex-end; padding: 0; padding-bottom: env(safe-area-inset-bottom); }
+      .portal-modal { width: 100%; max-width: 100%; max-height: 95vh; padding: 16px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; }
+      .portal-modal .form-row { grid-template-columns: 1fr; }
+      .portal-modal .modal-footer { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); background: #fff; }
+      .portal-modal .btn { min-height: 44px; }
+    }
+
+    @supports (height: 100dvh) {
+      @media (max-width: 600px) {
+        .portal-modal { max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+      }
+    }
+
+    @media (max-width: 380px) {
+      .portal-card { padding: 13px; }
+      .portal-tab button { font-size: 11px; }
+      .quick-actions { gap: 6px; }
+      .tracker-header { align-items: flex-start; }
+      .tracker-header > div[style*="text-align:right"] { text-align: left !important; }
+      .ready-banner::before, .ready-banner::after { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .portal-wrap, .portal-wrap::before, .portal-wrap::after, .bubble,
+      .portal-header, .portal-header img, .portal-card, .tracker,
+      .step .dot, .ready-banner { animation: none !important; transition: none !important; }
+    }
   </style>
 </head>
 <body>
@@ -817,7 +903,7 @@
   <script src="assets/js/i18n.js?v=20261122.010"></script>
   <script src="assets/js/portal-i18n.js?v=20261122.010"></script>
   <script src="assets/js/db.js?v=20261122.004"></script>
-  <script src="assets/js/utils.js?v=20261122.011"></script>
+  <script src="assets/js/utils.js?v=20261122.017"></script>
   <script src="assets/js/portal-helpers.js?v=20261122.004"></script>
   <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
