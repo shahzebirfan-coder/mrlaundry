@@ -206,7 +206,102 @@ function openCustomerLedger(custId) {
     </div>
   `, { large: true, onOpen(m) {
     const printBtn = $('#btnPrintLedger', m);
-    if (printBtn) printBtn.onclick = () => printCustomerLedgerStatement(custId);
+    if (printBtn) printBtn.onclick = () => openCustomerLedgerPrintOptions(custId);
+  }});
+}
+
+function ledgerOrderDue(order) {
+  const total = Number(order && order.total) || 0;
+  const paid = Number(order && order.paid) || 0;
+  const rawDue = order && order.due != null ? Number(order.due) : total - paid;
+  return Math.max(0, Number.isFinite(rawDue) ? rawDue : total - paid);
+}
+
+function ledgerOrderDateKey(order) {
+  const value = order && (order.createdAt || order.bookingDate);
+  if (!value) return '';
+  const raw = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const date = new Date(raw);
+  if (!Number.isFinite(date.getTime())) return '';
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function ledgerPrintDateLabel(dateKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ''));
+  if (!match) return String(dateKey || '');
+  return fmtDateShort(new Date(+match[1], +match[2] - 1, +match[3], 12, 0, 0));
+}
+
+function openCustomerLedgerPrintOptions(custId) {
+  const customer = DB.get('customers', custId);
+  if (!customer) { toast('Customer not found', 'error'); return; }
+  const orders = DB.all('orders').filter(order => order.customerId === custId);
+  const unpaidCount = orders.filter(order => ledgerOrderDue(order) > 0).length;
+
+  openModal(`
+    <h3>🖨️ Print Customer Ledger</h3>
+    <p class="sub">Choose which invoices to include for <b>${escapeHtml(customer.name || 'Customer')}</b>.</p>
+    <div class="ledger-print-options">
+      <label class="ledger-print-option">
+        <input type="radio" name="ledgerPrintMode" value="all" checked/>
+        <span><b>All invoices</b><small>Paid and unpaid · ${orders.length} invoice(s)</small></span>
+      </label>
+      <label class="ledger-print-option">
+        <input type="radio" name="ledgerPrintMode" value="unpaid"/>
+        <span><b>Unpaid invoices only</b><small>Invoices with a balance due · ${unpaidCount} invoice(s)</small></span>
+      </label>
+      <label class="ledger-print-option">
+        <input type="radio" name="ledgerPrintMode" value="range"/>
+        <span><b>Custom date range</b><small>Print invoices booked between the selected dates, including both dates.</small></span>
+      </label>
+      <div id="ledgerPrintDateFields" class="ledger-print-date-fields" hidden>
+        <div class="form-row">
+          <div class="field"><label for="ledgerPrintFrom">From date</label><input type="date" id="ledgerPrintFrom"/></div>
+          <div class="field"><label for="ledgerPrintTo">To date</label><input type="date" id="ledgerPrintTo"/></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" id="cancelLedgerPrint">Back to Ledger</button>
+      <button class="btn btn-primary" id="confirmLedgerPrint">🖨️ Print 80 mm Statement</button>
+    </div>
+  `, { large: true, onOpen(m) {
+    const dateFields = $('#ledgerPrintDateFields', m);
+    const modes = $$('input[name="ledgerPrintMode"]', m);
+    const selectedMode = () => (m.querySelector('input[name="ledgerPrintMode"]:checked') || {}).value || 'all';
+    const updateDateFields = () => {
+      const isRange = selectedMode() === 'range';
+      dateFields.hidden = !isRange;
+      m.querySelectorAll('.ledger-print-option').forEach(label => {
+        const radio = label.querySelector('input[type="radio"]');
+        label.classList.toggle('is-selected', !!radio && radio.checked);
+      });
+      const from = $('#ledgerPrintFrom', m);
+      const to = $('#ledgerPrintTo', m);
+      if (from) from.required = isRange;
+      if (to) to.required = isRange;
+    };
+    modes.forEach(input => input.addEventListener('change', updateDateFields));
+    updateDateFields();
+
+    $('#cancelLedgerPrint', m).onclick = () => { closeModal(); openCustomerLedger(custId); };
+    $('#confirmLedgerPrint', m).onclick = () => {
+      const mode = selectedMode();
+      const filter = { mode };
+      if (mode === 'range') {
+        filter.from = $('#ledgerPrintFrom', m).value;
+        filter.to = $('#ledgerPrintTo', m).value;
+        if (!filter.from || !filter.to) { toast('Select both start and end dates', 'error'); return; }
+        if (filter.from > filter.to) { toast('Start date must be before or equal to end date', 'error'); return; }
+      }
+      closeModal();
+      printCustomerLedgerStatement(custId, filter);
+      openCustomerLedger(custId);
+    };
   }});
 }
 
@@ -269,23 +364,46 @@ function buildLedgerPrintInvoice(order) {
     </section>`;
 }
 
-function printCustomerLedgerStatement(custId) {
+function printCustomerLedgerStatement(custId, filter) {
   const customer = DB.get('customers', custId);
   if (!customer) { toast('Customer not found', 'error'); return; }
   if (typeof printElement !== 'function') { toast('Print helper not loaded. Refresh page.', 'error'); return; }
 
-  const orders = DB.all('orders')
-    .filter(order => order.customerId === custId)
-    .sort((a, b) => (Date.parse(a.createdAt || a.bookingDate) || 0) - (Date.parse(b.createdAt || b.bookingDate) || 0));
+  filter = filter || { mode: 'all' };
+  const mode = ['all', 'unpaid', 'range'].includes(filter.mode) ? filter.mode : 'all';
+  const allOrders = DB.all('orders').filter(order => order.customerId === custId);
+  let orders = allOrders;
+  let rangeLabel = '';
+  if (mode === 'unpaid') {
+    orders = allOrders.filter(order => ledgerOrderDue(order) > 0);
+  } else if (mode === 'range') {
+    const from = String(filter.from || '');
+    const to = String(filter.to || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+      toast('Choose a valid start and end date', 'error');
+      return;
+    }
+    orders = allOrders.filter(order => {
+      const dateKey = ledgerOrderDateKey(order);
+      return dateKey && dateKey >= from && dateKey <= to;
+    });
+    rangeLabel = `${ledgerPrintDateLabel(from)} — ${ledgerPrintDateLabel(to)}`;
+  }
+  orders = orders.sort((a, b) => (Date.parse(a.createdAt || a.bookingDate) || 0) - (Date.parse(b.createdAt || b.bookingDate) || 0));
+  if (!orders.length) {
+    toast(mode === 'unpaid' ? 'No unpaid invoices to print' : mode === 'range' ? 'No invoices found in that date range' : 'No invoices to print', 'warning');
+    return;
+  }
+
   const settings = DB.settings() || {};
   const shopName = settings.shopName || 'Laundry';
   const totalBilled = orders.reduce((sum, order) => sum + (Number(order.total) || 0), 0);
   const totalPaid = orders.reduce((sum, order) => sum + Math.max(0, Number(order.paid) || 0), 0);
-  const totalDue = orders.reduce((sum, order) => {
-    const due = order.due != null ? Number(order.due) || 0 : (Number(order.total) || 0) - (Number(order.paid) || 0);
-    return sum + Math.max(0, due);
-  }, 0);
+  const totalDue = orders.reduce((sum, order) => sum + ledgerOrderDue(order), 0);
   const generatedOn = fmtDateShort(new Date().toISOString());
+  const filterCaption = mode === 'unpaid'
+    ? 'Unpaid invoices only'
+    : mode === 'range' ? `Date range: ${rangeLabel}` : 'All invoices';
   const invoiceSections = orders.length
     ? orders.map(buildLedgerPrintInvoice).join('')
     : '<div style="padding:12px 0;text-align:center;">No invoices recorded for this customer.</div>';
@@ -305,6 +423,7 @@ function printCustomerLedgerStatement(custId) {
           <div><b>Phone:</b> ${escapeHtml(customer.phone || '-')}</div>
           ${customer.loyaltyNo ? `<div><b>Loyalty:</b> ${escapeHtml(customer.loyaltyNo)}</div>` : ''}
           <div><b>Printed:</b> ${escapeHtml(generatedOn)} · <b>Invoices:</b> ${orders.length}</div>
+          <div><b>Selection:</b> ${escapeHtml(filterCaption)}</div>
         </div>
         <div style="border-top:1px dashed #000;border-bottom:1px dashed #000;padding:5px 0;margin-bottom:2px;font-size:10px;">
           <div style="display:flex;justify-content:space-between;gap:6px;"><b>Total Billed</b><b>${fmtMoney(totalBilled)}</b></div>
