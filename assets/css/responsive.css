@@ -919,3 +919,208 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ============================================================
+   ADAPTIVE STAFF SIGN-IN + TABLET NAVIGATION
+   Desktop keeps the split brand/login screen. Tablet gets a compact
+   brand masthead; phones get a focused sign-in card without the tall
+   desktop hero. The app switches to a labeled drawer on tablet widths.
+   ============================================================ */
+.lg-root {
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: clip;
+}
+.lg-root > .lg-hero, .lg-root > .lg-panel { min-width: 0; }
+
+@media (min-width: 561px) and (max-width: 1080px) {
+  .lg-root {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  .lg-hero {
+    flex: 0 0 auto;
+    min-height: clamp(180px, 24vh, 230px);
+    padding: 20px 24px;
+  }
+  .lg-hero-inner {
+    display: grid;
+    width: min(760px, 100%);
+    grid-template-columns: clamp(96px, 14vw, 128px) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 5px 20px;
+    text-align: left;
+  }
+  .lg-hero-logo {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    width: clamp(96px, 14vw, 128px);
+    margin: 0;
+    border-radius: 14px;
+  }
+  .lg-eyebrow, .lg-welcome, .lg-subcopy,
+  .lg-dot-divider, .lg-scriptline, .lg-hero-foot { display: none !important; }
+  .lg-brandname {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: clamp(24px, 4vw, 38px);
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+  }
+  .lg-brandtag {
+    grid-column: 2;
+    grid-row: 2;
+    min-width: 0;
+    margin: 4px 0 0;
+    font-size: clamp(12px, 1.7vw, 16px);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .lg-art { opacity: .22; }
+  .lg-panel {
+    flex: 1 0 auto;
+    min-height: 0;
+    padding: 38px 20px calc(22px + env(safe-area-inset-bottom));
+  }
+  .lg-panel-top { top: 12px; right: 18px; }
+  .lg-card { width: min(460px, 100%); padding: 24px 28px 20px; }
+  .lg-portal { margin-top: 18px; }
+  .lg-input { height: 50px; }
+  .lg-submit { height: 52px; margin-top: 16px; }
+  .lg-staff-only { margin-top: 14px; }
+  .lg-support { margin-top: 10px; }
+  .lg-divider { margin: 10px 0 8px; }
+  .lg-bottom-strip { position: static; margin-top: 12px; }
+
+  html[dir="rtl"] .lg-hero-inner {
+    grid-template-columns: minmax(0, 1fr) clamp(96px, 14vw, 128px);
+    text-align: right;
+  }
+  html[dir="rtl"] .lg-hero-logo { grid-column: 2; }
+  html[dir="rtl"] .lg-brandname,
+  html[dir="rtl"] .lg-brandtag { grid-column: 1; }
+}
+
+@media (max-width: 560px) {
+  .lg-root {
+    display: block;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background: #f4f1ea;
+  }
+  .lg-hero { display: none !important; }
+  .lg-panel {
+    width: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
+    justify-content: center;
+    padding: max(56px, calc(46px + env(safe-area-inset-top))) 14px calc(16px + env(safe-area-inset-bottom));
+  }
+  .lg-panel-top {
+    top: max(10px, env(safe-area-inset-top));
+    right: 14px;
+  }
+  .lg-online { min-height: 32px; align-items: center; }
+  .lg-secure { display: none; }
+  .lg-card {
+    width: min(100%, 440px);
+    min-width: 0;
+    padding: 21px 18px 18px;
+    border-radius: 20px;
+  }
+  .lg-card-head { justify-content: flex-start; gap: 11px; }
+  .lg-card-head > div:last-child { min-width: 0; }
+  .lg-card-logo { width: 48px; height: 48px; flex-basis: 48px; border-radius: 12px; }
+  .lg-card-name { max-width: 100%; font-size: 18px; overflow-wrap: anywhere; }
+  .lg-card-tag { max-width: 100%; font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }
+  .lg-portal { margin-top: 19px; font-size: 9px; letter-spacing: .24em; }
+  .lg-title { font-size: clamp(29px, 8vw, 35px); }
+  .lg-lede { margin-top: 7px; line-height: 1.45; }
+  .lg-label { margin: 14px 0 6px; font-size: 12px; }
+  .lg-input { height: 54px; border-radius: 11px; }
+  .lg-input input { min-width: 0; font-size: 16px; }
+  .lg-eye { min-width: 48px; min-height: 48px; justify-content: center; }
+  .lg-submit { min-height: 52px; height: auto; margin-top: 16px; font-size: 15px; }
+  .lg-forgot { min-height: 44px; margin-top: 7px; padding: 8px 12px; }
+  .lg-sync { min-height: 46px; }
+  .lg-staff-only { margin: 12px 0 0; white-space: normal; text-align: center; line-height: 1.4; letter-spacing: .18em; }
+  .lg-support { margin-top: 10px; }
+  .lg-support-head { font-size: 10px; line-height: 1.4; }
+  .lg-support-phone { min-height: 42px; margin-top: 3px; }
+  .lg-divider { margin: 10px 0 8px; }
+  .lg-powered { flex-wrap: wrap; font-size: 10px; }
+  .lg-bottom-strip { position: static; margin-top: 13px; padding: 0 8px; font-size: 10px; }
+}
+
+@media (max-width: 360px) {
+  .lg-panel { padding-left: 10px; padding-right: 10px; }
+  .lg-card { padding: 18px 14px 16px; }
+  .lg-portal { margin-top: 15px; }
+  .lg-label { margin-top: 12px; }
+  .lg-staff-only { font-size: 8px; }
+}
+
+/* Touch-friendly, fully labeled navigation on tablet-sized layouts.
+   Hover-only labels are not useful on a touchscreen. */
+@media (min-width: 769px) and (max-width: 1024px) {
+  :root { --sidebar-w: 0px; }
+  .layout { grid-template-columns: minmax(0, 1fr) !important; }
+  .sidebar {
+    position: fixed;
+    left: -320px;
+    top: 0;
+    width: min(86vw, 320px);
+    max-width: 320px;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 200;
+    padding: max(16px, env(safe-area-inset-top)) 12px calc(18px + env(safe-area-inset-bottom));
+    transition: left .25s ease;
+    box-shadow: 4px 0 20px rgba(0,0,0,.15);
+    overflow-y: auto;
+  }
+  body.sidebar-open .sidebar { left: 0; }
+  body.sidebar-open::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 150;
+    background: rgba(0,0,0,.48);
+  }
+  .sidebar .brand { flex-direction: row; justify-content: flex-start; text-align: left; }
+  .sidebar .name, .sidebar .sub, .sidebar .nav-section,
+  .sidebar .nav-item span { display: revert !important; }
+  .sidebar .nav-item { justify-content: flex-start; padding: 12px 14px; }
+  .sidebar .nav-item .icon { font-size: 18px; }
+  .sidebar .nav-item:hover::after { display: none; }
+  #mobileMenuBtn {
+    display: flex !important;
+    position: relative;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 42px;
+    width: 42px;
+    height: 42px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-alt);
+    font-size: 19px;
+  }
+  .topbar { width: 100%; min-width: 0; gap: 10px; padding: 0 14px; }
+  .topbar .greeting { flex: 1 1 auto; min-width: 0; }
+  .topbar .greeting .hello { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar .greeting .sub { display: none; }
+  .topbar .actions { flex: 0 1 auto; min-width: 0; gap: 5px; }
+  .topbar .actions .icon-btn { width: 38px; height: 38px; flex: 0 0 38px; }
+  .page { min-width: 0; max-width: 100%; padding: 16px; }
+
+  html[dir="rtl"] .sidebar { left: auto; right: -320px; }
+  html[dir="rtl"] body.sidebar-open .sidebar { left: auto; right: 0; }
+  html[dir="rtl"] .sidebar .brand { flex-direction: row-reverse; text-align: right; }
+}
