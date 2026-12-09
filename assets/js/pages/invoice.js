@@ -346,6 +346,7 @@ function buildInvoiceMetaTable(o, c, s, fontSize, narrow, cashier) {
 function buildOfficeMetaTable(o, c, cashier, fontSize) {
   const bookingDate = fmtDateShort(o.bookingDate || o.createdAt) || '—';
   const deliveryDate = o.deliveryDate ? fmtDateShort(o.deliveryDate) : '—';
+  const customerName = c && c.name ? c.name : 'Walk-in Customer';
   const contact = c && c.phone ? c.phone : '—';
   const cashierName = cashier && cashier.name ? cashier.name : '—';
   return `
@@ -353,9 +354,10 @@ function buildOfficeMetaTable(o, c, cashier, fontSize) {
       <colgroup><col style="width:30%;"><col style="width:70%;"></colgroup>
       <tr><td style="padding:2px 0;font-weight:700;">Booking</td><td style="padding:2px 0;">${escapeHtml(bookingDate)}</td></tr>
       <tr><td style="padding:2px 0;font-weight:700;">Delivery</td><td style="padding:2px 0;">${escapeHtml(deliveryDate)}</td></tr>
-      <tr><td style="padding:2px 0;font-weight:700;">Contact</td><td style="padding:2px 0;">${escapeHtml(contact)}</td></tr>
+      <tr><td style="padding:2px 0;font-weight:700;">Customer Name</td><td style="padding:2px 0;overflow-wrap:anywhere;word-break:break-word;">${escapeHtml(customerName)}</td></tr>
+      <tr><td style="padding:2px 0;font-weight:700;">Contact</td><td style="padding:2px 0;overflow-wrap:anywhere;word-break:break-word;">${escapeHtml(contact)}</td></tr>
       <tr><td style="padding:2px 0;font-weight:700;">Payment</td><td style="padding:2px 0;">${escapeHtml(invoicePaymentLabel(o))}</td></tr>
-      <tr><td style="padding:2px 0;font-weight:700;">Cashier</td><td style="padding:2px 0;">${escapeHtml(cashierName)}</td></tr>
+      <tr><td style="padding:2px 0;font-weight:700;">Cashier</td><td style="padding:2px 0;overflow-wrap:anywhere;word-break:break-word;">${escapeHtml(cashierName)}</td></tr>
     </table>
   `;
 }
