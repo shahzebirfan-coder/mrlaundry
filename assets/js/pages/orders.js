@@ -7,7 +7,10 @@ function getOrderPaymentEvents(order) {
   if (!order) return [];
   const logs = Array.isArray(order.paymentsLog) ? order.paymentsLog : [];
   const loggedAmount = logs.reduce((sum, payment) => sum + Math.max(0, +payment.amount || 0), 0);
-  const initialAmount = Math.max(0, (+order.paid || 0) - loggedAmount);
+  const declaredBaseline = Number(order.paymentBaseline);
+  const initialAmount = Number.isFinite(declaredBaseline)
+    ? Math.max(0, declaredBaseline)
+    : Math.max(0, (+order.paid || 0) - loggedAmount);
   const events = logs
     .filter(payment => (+payment.amount || 0) > 0)
     .map(payment => ({
@@ -345,18 +348,22 @@ function openStatusChange(orderId) {
     };
     $('#cancelBtn', m).onclick = closeModal;
     $('#saveBtn', m).onclick = () => {
+      const current = DB.get('orders', orderId);
+      if (!current) { toast('Invoice not found', 'error'); return; }
       const newStatus = $('#newStatus', m).value;
       const addPay = Math.max(0, +$('#addPay', m).value || 0);
-      const oldPaid = Math.max(0, +o.paid || 0);
-      const paid = Math.min(+o.total || 0, oldPaid + addPay);
-      const receivedNow = Math.max(0, paid - oldPaid);
-      const due = Math.max(0, (+o.total || 0) - paid);
-      const oldStatus = o.status;
-      const patch = { status: newStatus, paid, due, isCredit: due > 0 };
+      const liveDue = Math.max(0, (+current.total || 0) - (+current.paid || 0));
+      if (addPay > liveDue) {
+        toast('This invoice balance changed on another device. Reopen the form and confirm the current balance.', 'warning');
+        return;
+      }
+      const receivedNow = addPay;
+      const oldStatus = current.status;
+      const patch = { status: newStatus };
       if (receivedNow > 0) {
         const method = $('#addPayMethod', m).value || 'cash';
         patch.paymentMethod = method;
-        patch.paymentsLog = appendPaymentReceipt(o, receivedNow, method, 'Received during order status update');
+        patch.paymentsLog = appendPaymentReceipt(current, receivedNow, method, 'Received during order status update');
       }
       if (newStatus === 'ready') patch.location = $('#newRack', m).value.trim();
       
@@ -418,7 +425,7 @@ function openEditInvoice(orderId) {
       <div class="field">
         <label>Paid Amount</label>
         <input type="number" id="ePaid" value="${o.paid}" min="0"/>
-        <small style="color:var(--text-soft);">Any increase is recorded as a payment received now. Use Receive Payment for later instalments.</small>
+        <small style="color:var(--text-soft);">Any increase is recorded as a payment received now. A decrease is a balance correction, not a cash refund. Use Receive Payment for later instalments.</small>
       </div>
       <div class="field">
         <label>Status</label>
@@ -502,6 +509,8 @@ function openEditInvoice(orderId) {
 
     $('#cancelBtn', m).onclick = closeModal;
     $('#saveBtn', m).onclick = () => {
+      if (!requireOrderSnapshot(orderId, o)) return;
+      const current = DB.get('orders', orderId);
       const rows = $$('#editItems tr', m);
       const items = rows.map(tr => {
         const name = tr.querySelector('[data-fld="name"]').value.trim();
@@ -516,8 +525,9 @@ function openEditInvoice(orderId) {
       const discVal = +$('#eDiscVal', m).value || 0;
       const disc = discType === 'percent' ? Math.round(subtotal * discVal / 100) : Math.min(subtotal, discVal);
       const total = Math.max(0, subtotal - disc);
-      const oldPaid = Math.max(0, +o.paid || 0);
-      const paid = Math.min(total, +$('#ePaid', m).value || 0);
+      const oldPaid = Math.max(0, +current.paid || 0);
+      const requestedPaid = Math.max(0, +$('#ePaid', m).value || 0);
+      const paid = Math.min(total, requestedPaid);
       const due = total - paid;
       const paymentMethod = $('#ePayMethod', m).value || 'cash';
       const additionalPayment = Math.max(0, paid - oldPaid);
@@ -525,13 +535,16 @@ function openEditInvoice(orderId) {
         toast('Choose a payment method for the additional amount received', 'error');
         return;
       }
-      const paymentsLog = appendPaymentReceipt(o, additionalPayment, paymentMethod, 'Additional payment recorded while editing invoice', { source: 'invoice-edit' });
+      const paymentsLog = appendPaymentReceipt(current, additionalPayment, paymentMethod, 'Additional payment recorded while editing invoice', { source: 'invoice-edit' });
+      const paymentAdjustments = requestedPaid < oldPaid
+        ? appendPaymentAdjustment(current, requestedPaid - oldPaid, 'Paid balance corrected while editing invoice', { source: 'invoice-edit' })
+        : (current.paymentAdjustments || []);
 
-      const editLog = o.editLog || [];
+      const editLog = [...(current.editLog || [])];
       editLog.push({ by: DB.currentUser().username, at: new Date().toISOString() });
 
-      if (typeof logAction === 'function') logAction('order.edit', `INV-${o.invoiceNo||orderId.slice(-6)}: items changed`);
-      const _oldStatus = o.status;
+      if (typeof logAction === 'function') logAction('order.edit', `INV-${current.invoiceNo||orderId.slice(-6)}: items changed`);
+      const _oldStatus = current.status;
       DB.update('orders', orderId, {
         items, subtotal, discountType: discType, discountValue: discVal,
         discount: disc, manualDiscount: disc, loyaltyDiscount: 0, loyaltyPercent: 0,
@@ -540,6 +553,7 @@ function openEditInvoice(orderId) {
         deliveryDate: $('#eDelivery', m).value,
         paymentMethod,
         paymentsLog,
+        paymentAdjustments,
         editLog
       });
       closeModal(); toast('Invoice updated','success'); renderOrdersBody();
@@ -638,20 +652,28 @@ function openReceivePayment(orderId) {
     });
 
     $('#rcvSave', m).onclick = () => {
-      const amt = Math.max(0, Math.min(o.due, +$('#rcvAmt', m).value || 0));
+      const current = DB.get('orders', orderId);
+      if (!current) { toast('Invoice not found', 'error'); return; }
+      const amt = Math.max(0, +$('#rcvAmt', m).value || 0);
+      const liveDue = Math.max(0, (+current.total || 0) - (+current.paid || 0));
       if (amt <= 0) { toast('Enter a valid amount', 'error'); return; }
+      if (amt > liveDue) {
+        toast('This invoice balance changed on another device. Reopen it and confirm the current amount due.', 'warning');
+        return;
+      }
 
       const method = $('#rcvMethod', m).value;
       const note = $('#rcvNote', m).value.trim();
       const alsoDeliver = $('#rcvDeliver', m).checked;
       const wantPrint = $('#rcvPrint', m).checked;
 
-      const newPaid = (o.paid || 0) + amt;
-      const newDue = Math.max(0, o.total - newPaid);
-      const oldStatus = o.status;
-      const newStatus = (alsoDeliver || (newDue === 0 && o.status === 'ready')) ? 'delivered' : o.status;
+      const newPaid = (+current.paid || 0) + amt;
+      const newDue = Math.max(0, (+current.total || 0) - newPaid);
+      const oldStatus = current.status;
+      const newStatus = (alsoDeliver || (newDue === 0 && current.status === 'ready')) ? 'delivered' : current.status;
 
-      const paymentsLog = appendPaymentReceipt(o, amt, method, note);
+      const paymentsLog = appendPaymentReceipt(current, amt, method, note, { source: 'receive-payment' });
+      const payRecord = paymentsLog[paymentsLog.length - 1];
 
       DB.update('orders', orderId, {
         paid: newPaid,
@@ -838,8 +860,8 @@ function openPartialDelivery(orderId) {
   if (!o) return;
   const c = DB.get('customers', o.customerId) || {};
   
-  const items = o.items || [];
-  // Migrate old data on the fly
+  const items = (o.items || []).map(item => ({ ...item }));
+  // Work on a modal-local copy; do not mutate DB._data if the cashier cancels.
   items.forEach(it => {
     if (typeof it.deliveredQty === 'undefined') {
       it.deliveredQty = it.delivered ? it.qty : 0;
@@ -931,28 +953,35 @@ function openPartialDelivery(orderId) {
       else if (totalDelivered === totalQty) newStatus = 'delivered';
       else newStatus = 'partial'; // custom status
 
+      const current = DB.get('orders', orderId);
+      if (!current) { toast('Invoice not found', 'error'); return null; }
       const addPay = Math.max(0, +$('#pdAddPay', m)?.value || 0);
-      const oldPaid = Math.max(0, +o.paid || 0);
-      const paid = Math.min(+o.total || 0, oldPaid + addPay);
-      const receivedNow = Math.max(0, paid - oldPaid);
-      const due = Math.max(0, (+o.total || 0) - paid);
-      const patch = { status: newStatus, items, paid, due, isCredit: due > 0 };
-      if (receivedNow > 0) {
+      const liveDue = Math.max(0, (+current.total || 0) - (+current.paid || 0));
+      if (addPay > liveDue) {
+        toast('This invoice balance changed on another device. Reopen the form before recording payment.', 'warning');
+        return null;
+      }
+      const patch = { status: newStatus, items };
+      if (addPay > 0) {
         const method = $('#pdPayMethod', m).value || 'cash';
         patch.paymentMethod = method;
-        patch.paymentsLog = appendPaymentReceipt(o, receivedNow, method, 'Received during partial delivery');
+        patch.paymentsLog = appendPaymentReceipt(current, addPay, method, 'Received during partial delivery');
       }
       return patch;
     };
 
     $('#pdSaveBtn', m).onclick = () => {
+      if (!requireOrderSnapshot(orderId, o)) return;
       const patch = collectData();
+      if (!patch) return;
       DB.update('orders', orderId, patch);
       closeModal(); toast('Partial delivery saved','success'); renderOrdersBody();
     };
 
     $('#pdPrintBtn', m).onclick = () => {
+      if (!requireOrderSnapshot(orderId, o)) return;
       const patch = collectData();
+      if (!patch) return;
       DB.update('orders', orderId, patch);
       closeModal();
       printPartialSlip(orderId);

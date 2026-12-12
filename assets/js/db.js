@@ -41,6 +41,295 @@ function normalizeProductPiecesPerItem(products) {
   return changed;
 }
 
+function paymentHash(value) {
+  let hash = 2166136261;
+  const text = String(value || '');
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function paymentReceiptIdentity(receipt) {
+  if (receipt && receipt.source === 'payment-proof' && receipt.sourceId) return `proof:${receipt.sourceId}`;
+  return `id:${receipt && receipt.id || ''}`;
+}
+
+function normalizePaymentReceipts(orderId, records) {
+  const result = [];
+  const positions = new Map();
+  (Array.isArray(records) ? records : []).forEach((raw, index) => {
+    if (!raw || typeof raw !== 'object') return;
+    const record = { ...raw };
+    if (!record.id) {
+      const signature = [orderId, record.at, record.recordedAt, record.amount, record.method, record.note, index].join('|');
+      record.id = `legacy_${paymentHash(signature)}`;
+    }
+    record.amount = Math.max(0, Number(record.amount) || 0);
+    const identity = paymentReceiptIdentity(record);
+    if (!positions.has(identity)) {
+      positions.set(identity, result.length);
+      result.push(record);
+      return;
+    }
+    const position = positions.get(identity);
+    const previous = result[position];
+    const previousTs = Date.parse(previous.recordedAt || previous.at || 0) || 0;
+    const recordTs = Date.parse(record.recordedAt || record.at || 0) || 0;
+    const chosen = recordTs > previousTs ? record : previous;
+    result[position] = {
+      ...chosen,
+      // A proof is one payment source even if two devices verify it at once.
+      amount: identity.startsWith('proof:') ? Math.max(previous.amount, record.amount) : chosen.amount
+    };
+  });
+  return result;
+}
+
+function normalizePaymentAdjustments(orderId, records) {
+  const result = [];
+  const byId = new Map();
+  (Array.isArray(records) ? records : []).forEach((raw, index) => {
+    if (!raw || typeof raw !== 'object') return;
+    const record = { ...raw };
+    if (!record.id) {
+      record.id = `legacy_adj_${paymentHash([orderId, record.at, record.amount, record.note, index].join('|'))}`;
+    }
+    record.amount = Number(record.amount) || 0;
+    if (!record.amount) return;
+    const previous = byId.get(record.id);
+    if (!previous) {
+      byId.set(record.id, record);
+      result.push(record);
+      return;
+    }
+    const previousTs = Date.parse(previous.updatedAt || previous.at || previous.createdAt || 0) || 0;
+    const recordTs = Date.parse(record.updatedAt || record.at || record.createdAt || 0) || 0;
+    const chosen = recordTs > previousTs ? record : previous;
+    byId.set(record.id, chosen);
+    result[result.findIndex(item => item.id === record.id)] = chosen;
+  });
+  return result;
+}
+
+function mergePaymentReceipts(orderId, ...lists) {
+  const records = [];
+  lists.forEach(list => { if (Array.isArray(list)) records.push(...list); });
+  return normalizePaymentReceipts(orderId, records);
+}
+
+function mergePaymentAdjustments(orderId, ...lists) {
+  const records = [];
+  lists.forEach(list => { if (Array.isArray(list)) records.push(...list); });
+  return normalizePaymentAdjustments(orderId, records);
+}
+
+function sumPaymentReceipts(records) {
+  return (Array.isArray(records) ? records : []).reduce((sum, record) => sum + Math.max(0, Number(record && record.amount) || 0), 0);
+}
+
+function sumPaymentAdjustments(records) {
+  return (Array.isArray(records) ? records : []).reduce((sum, record) => sum + (Number(record && record.amount) || 0), 0);
+}
+
+function orderPaymentBaselineCandidate(order) {
+  if (!order) return 0;
+  const declared = Number(order.paymentBaseline);
+  const current = Number.isFinite(declared) ? Math.max(0, declared) : 0;
+  const inferred = Math.max(0,
+    (Number(order.paid) || 0) -
+    sumPaymentReceipts(order.paymentsLog) -
+    sumPaymentAdjustments(order.paymentAdjustments)
+  );
+  return Math.max(current, inferred);
+}
+
+function paymentEventId(orderId, kind, sourceId) {
+  return `pe_${encodeURIComponent(String(orderId || ''))}_${encodeURIComponent(String(sourceId || kind || ''))}`;
+}
+
+function receiptFromPaymentEvent(event) {
+  if (!event || event.kind !== 'receipt') return null;
+  const receipt = event.receipt && typeof event.receipt === 'object' ? event.receipt : event;
+  if (receipt.amount == null) return null;
+  return { ...receipt, id: receipt.id || event.receiptId || event.id };
+}
+
+function adjustmentFromPaymentEvent(event) {
+  if (!event || event.kind !== 'adjustment') return null;
+  const adjustment = event.adjustment && typeof event.adjustment === 'object' ? event.adjustment : event;
+  if (adjustment.amount == null) return null;
+  return { ...adjustment, id: adjustment.id || event.adjustmentId || event.id };
+}
+
+function reconcileOrderPaymentLedger(data, order) {
+  if (!data || !order || !order.id) return false;
+  if (!Array.isArray(data.paymentEvents)) data.paymentEvents = [];
+
+  const oldOrderJson = JSON.stringify(order);
+  const oldPaidBefore = Number(order.paid) || 0;
+  const oldDueBefore = Number(order.due);
+  const targetPaidBefore = Math.max(0, oldPaidBefore);
+  const originalReceipts = normalizePaymentReceipts(order.id, order.paymentsLog);
+  const originalReceiptAmounts = new Map(originalReceipts.map(receipt => [paymentReceiptIdentity(receipt), receipt.amount]));
+  const originalReceiptIdentities = new Set(originalReceiptAmounts.keys());
+  let receipts = originalReceipts;
+  let adjustments = normalizePaymentAdjustments(order.id, order.paymentAdjustments);
+  const originalAdjustmentAmounts = new Map(adjustments.map(adjustment => [adjustment.id, adjustment.amount]));
+  const eventsById = new Map();
+  data.paymentEvents.forEach(event => {
+    if (event && event.id) eventsById.set(event.id, event);
+  });
+  const baselineId = paymentEventId(order.id, 'baseline', 'baseline');
+  const existingBaseline = eventsById.get(baselineId);
+  const hasLedgerMarker = Number(order.paymentLedgerVersion) === 1 || !!existingBaseline;
+  const hasExternalReceiptEvent = Array.from(eventsById.values()).some(event => {
+    if (!event || event.orderId !== order.id || event.kind !== 'receipt') return false;
+    const receipt = receiptFromPaymentEvent(event);
+    return receipt && !originalReceiptIdentities.has(paymentReceiptIdentity(receipt));
+  });
+
+  // Immutable cloud payment events can restore a receipt even when a stale order
+  // snapshot no longer contains it.
+  eventsById.forEach(event => {
+    if (event.orderId !== order.id) return;
+    const receipt = receiptFromPaymentEvent(event);
+    if (receipt) receipts = mergePaymentReceipts(order.id, receipts, [receipt]);
+    const adjustment = adjustmentFromPaymentEvent(event);
+    if (adjustment) adjustments = mergePaymentAdjustments(order.id, adjustments, [adjustment]);
+  });
+  order.paymentsLog = receipts;
+  order.paymentAdjustments = adjustments;
+
+  // Preserve old, explicitly lowered paid balances as a non-cash correction.
+  // Do not infer a correction when a newer receipt event exists outside this
+  // order snapshot: that is precisely the stale-copy case being repaired.
+  let migratedLegacyAdjustment = false;
+  const preliminaryBaseline = Math.max(
+    Math.max(0, Number(order.paymentBaseline) || 0),
+    Math.max(0, Number(existingBaseline && existingBaseline.amount) || 0),
+    Math.max(0, targetPaidBefore - sumPaymentReceipts(receipts) - sumPaymentAdjustments(adjustments))
+  );
+  const preliminaryTotal = Math.max(0, Number(order.total) || 0);
+  const preliminaryLedger = preliminaryBaseline + sumPaymentReceipts(receipts) + sumPaymentAdjustments(adjustments);
+  if (!hasLedgerMarker && !hasExternalReceiptEvent && !adjustments.length && receipts.length &&
+      targetPaidBefore < preliminaryTotal && targetPaidBefore < preliminaryLedger) {
+    const amount = targetPaidBefore - preliminaryLedger;
+    const at = order.updatedAt || order.createdAt || new Date().toISOString();
+    adjustments = mergePaymentAdjustments(order.id, adjustments, [{
+      id: `legacy_balance_${paymentHash(order.id)}`,
+      amount,
+      note: 'Legacy paid-balance correction',
+      by: 'system',
+      byName: 'Legacy migration',
+      at,
+      updatedAt: at,
+      source: 'legacy-migration'
+    }]);
+    order.paymentAdjustments = adjustments;
+    migratedLegacyAdjustment = true;
+  }
+
+  const upsertEvent = (event, mergeAmountMax=false) => {
+    const previous = eventsById.get(event.id);
+    let saved = event;
+    if (previous) {
+      saved = { ...previous, ...event };
+      if (mergeAmountMax) saved.amount = Math.max(Number(previous.amount) || 0, Number(event.amount) || 0);
+    }
+    eventsById.set(event.id, saved);
+  };
+
+  receipts.forEach(receipt => {
+    const identity = receipt.source === 'payment-proof' && receipt.sourceId
+      ? `proof:${receipt.sourceId}`
+      : receipt.id;
+    const id = paymentEventId(order.id, 'receipt', identity);
+    const existing = eventsById.get(id);
+    const receiptForEvent = { ...receipt };
+    if (existing && existing.receipt && existing.receipt.id &&
+        (Date.parse(existing.receipt.recordedAt || existing.receipt.at || 0) || 0) >
+        (Date.parse(receiptForEvent.recordedAt || receiptForEvent.at || 0) || 0)) {
+      receiptForEvent.id = existing.receipt.id;
+      receiptForEvent.amount = Math.max(Number(receiptForEvent.amount) || 0, Number(existing.receipt.amount) || 0);
+    }
+    const stamp = receiptForEvent.recordedAt || receiptForEvent.at || order.createdAt || new Date().toISOString();
+    upsertEvent({
+      ...(existing || {}), id, orderId: order.id, kind: 'receipt', receipt: receiptForEvent,
+      amount: Math.max(Number(receiptForEvent.amount) || 0, Number(existing && existing.amount) || 0),
+      createdAt: (existing && existing.createdAt) || stamp,
+      updatedAt: (Date.parse(existing && existing.updatedAt || 0) || 0) > (Date.parse(stamp) || 0)
+        ? existing.updatedAt : stamp
+    }, true);
+  });
+
+  adjustments.forEach(adjustment => {
+    const id = paymentEventId(order.id, 'adjustment', adjustment.id);
+    const existing = eventsById.get(id);
+    const stamp = adjustment.updatedAt || adjustment.at || adjustment.createdAt || new Date().toISOString();
+    upsertEvent({
+      ...(existing || {}), id, orderId: order.id, kind: 'adjustment', adjustment: { ...adjustment },
+      amount: Number(adjustment.amount) || 0,
+      createdAt: (existing && existing.createdAt) || stamp,
+      updatedAt: stamp
+    });
+  });
+
+  const baseline = Math.max(
+    orderPaymentBaselineCandidate(order),
+    Math.max(0, Number(existingBaseline && existingBaseline.amount) || 0)
+  );
+  order.paymentBaseline = baseline;
+  order.paymentLedgerVersion = 1;
+  if (baseline > 0 || existingBaseline) {
+    const stamp = existingBaseline && existingBaseline.updatedAt || order.createdAt || new Date().toISOString();
+    upsertEvent({
+      ...(existingBaseline || {}), id: baselineId, orderId: order.id, kind: 'baseline',
+      amount: baseline,
+      method: (existingBaseline && existingBaseline.method) || order.initialPaymentMethod || order.paymentMethod || 'cash',
+      at: (existingBaseline && existingBaseline.at) || order.initialPaidAt || order.createdAt || stamp,
+      createdAt: (existingBaseline && existingBaseline.createdAt) || order.createdAt || stamp,
+      updatedAt: (Number(existingBaseline && existingBaseline.amount) || 0) === baseline
+        ? stamp : new Date().toISOString()
+    }, true);
+  }
+
+  data.paymentEvents = Array.from(eventsById.values());
+  const ledgerTotal = data.paymentEvents
+    .filter(event => event && event.orderId === order.id && ['baseline','receipt','adjustment'].includes(event.kind))
+    .reduce((sum, event) => sum + (Number(event.amount) || 0), 0);
+  const total = Math.max(0, Number(order.total) || 0);
+  order.paid = Math.min(total, Math.max(0, ledgerTotal));
+  order.due = Math.max(0, total - order.paid);
+  order.isCredit = order.due > 0;
+  const changed = oldOrderJson !== JSON.stringify(order);
+  const receiptLedgerChanged = receipts.some(receipt =>
+    !originalReceiptAmounts.has(paymentReceiptIdentity(receipt)) ||
+    Number(originalReceiptAmounts.get(paymentReceiptIdentity(receipt))) !== Number(receipt.amount)
+  );
+  const adjustmentLedgerChanged = adjustments.some(adjustment =>
+    adjustment.source !== 'legacy-migration' &&
+    (!originalAdjustmentAmounts.has(adjustment.id) || Number(originalAdjustmentAmounts.get(adjustment.id)) !== Number(adjustment.amount))
+  );
+  const financialStateChanged = Number(order.paid) !== oldPaidBefore ||
+    (Number.isFinite(oldDueBefore) && Number(order.due) !== oldDueBefore) ||
+    receiptLedgerChanged || adjustmentLedgerChanged;
+  if (financialStateChanged && !migratedLegacyAdjustment) order.updatedAt = new Date().toISOString();
+  return changed;
+}
+
+function reconcilePaymentLedger(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (!Array.isArray(data.orders)) data.orders = [];
+  if (!Array.isArray(data.paymentEvents)) data.paymentEvents = [];
+  let changed = false;
+  data.orders.forEach(order => {
+    if (order && !order._deleted && reconcileOrderPaymentLedger(data, order)) changed = true;
+  });
+  return changed;
+}
+
 const DB = {
   _data: null,
 
@@ -143,6 +432,11 @@ const DB = {
 
     if (normalizeProductPiecesPerItem(this._data.products)) this.save();
 
+    if (!Array.isArray(this._data.paymentEvents)) this._data.paymentEvents = [];
+    const paymentLedgerBefore = JSON.stringify({ orders: this._data.orders, paymentEvents: this._data.paymentEvents });
+    reconcilePaymentLedger(this._data);
+    if (paymentLedgerBefore !== JSON.stringify({ orders: this._data.orders, paymentEvents: this._data.paymentEvents })) this.save();
+
     return this._data;
   },
 
@@ -187,6 +481,7 @@ const DB = {
         { id: 'cu1', name: 'Walk-in Customer', phone: '', address: '', loyaltyNo: '', loyaltyDiscountPercent: 0, loyaltyActive: false, createdAt: now }
       ],
       orders: [],
+      paymentEvents: [],
       expenses: [],
       ownerDrawings: [],     // Owner's personal withdrawals from shop money
       vendors: [
@@ -315,18 +610,45 @@ const DB = {
   all(table)  { return this._data[table] || []; },
   get(table, id) { return (this._data[table] || []).find(r => r.id === id); },
   insert(table, record) {
+    record = record || {};
+    const stamp = new Date().toISOString();
     record.id = record.id || (table[0] + Date.now().toString(36) + Math.floor(Math.random()*1000));
-    record.createdAt = record.createdAt || new Date().toISOString();
+    record.createdAt = record.createdAt || stamp;
+    record.updatedAt = record.updatedAt || stamp;
+    if (!Array.isArray(this._data[table])) this._data[table] = [];
     this._data[table].push(record);
+    if (table === 'orders') reconcileOrderPaymentLedger(this._data, record);
     this.save();
     return record;
   },
   update(table, id, patch) {
-    const i = this._data[table].findIndex(r => r.id === id);
+    const rows = this._data[table] || [];
+    const i = rows.findIndex(r => r.id === id);
     if (i === -1) return null;
-    this._data[table][i] = { ...this._data[table][i], ...patch };
+    patch = patch || {};
+    const stamp = new Date().toISOString();
+    const current = rows[i];
+    const next = { ...current, ...patch, updatedAt: stamp };
+    if (table === 'orders') {
+      next.paymentsLog = mergePaymentReceipts(id,
+        current && current.paymentsLog,
+        Object.prototype.hasOwnProperty.call(patch, 'paymentsLog') ? patch.paymentsLog : current && current.paymentsLog
+      );
+      next.paymentAdjustments = mergePaymentAdjustments(id,
+        current && current.paymentAdjustments,
+        Object.prototype.hasOwnProperty.call(patch, 'paymentAdjustments') ? patch.paymentAdjustments : current && current.paymentAdjustments
+      );
+      next.paymentBaseline = Math.max(
+        Number(current && current.paymentBaseline) || 0,
+        Number(patch.paymentBaseline) || 0
+      );
+      rows[i] = next;
+      reconcileOrderPaymentLedger(this._data, next);
+    } else {
+      rows[i] = next;
+    }
     this.save();
-    return this._data[table][i];
+    return rows[i];
   },
   remove(table, id) {
     const i = this._data[table].findIndex(r => r.id === id);
@@ -468,7 +790,10 @@ const DB = {
   exportJSON() { return JSON.stringify(this._data, null, 2); },
   importJSON(json) {
     const parsed = typeof json === 'string' ? JSON.parse(json) : json;
-    this._data = parsed; this.save();
+    this._data = parsed || this._seed();
+    if (!Array.isArray(this._data.paymentEvents)) this._data.paymentEvents = [];
+    reconcilePaymentLedger(this._data);
+    this.save();
   }
 };
 

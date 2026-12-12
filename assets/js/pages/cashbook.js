@@ -49,8 +49,10 @@ function cashFlowForDate(date) {
     }
     // initial payment taken at booking (only for orders booked that day)
     if ((o.createdAt || '').slice(0, 10) === date) {
-      const firstPay = (o.paid || 0) - logged;
-      if (firstPay > 0) addPayment(o.paymentMethod, firstPay);
+      const firstPay = Number.isFinite(Number(o.paymentBaseline))
+        ? Math.max(0, Number(o.paymentBaseline))
+        : Math.max(0, (o.paid || 0) - logged);
+      if (firstPay > 0) addPayment(o.initialPaymentMethod || o.paymentMethod, firstPay);
     }
   }
 

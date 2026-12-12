@@ -469,7 +469,8 @@ function openCollectPayment(custId) {
   const c = DB.get('customers', custId);
   const dueOrders = DB.all('orders')
     .filter(o => o.customerId === custId && (o.due||0) > 0)
-    .sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+    .sort((a,b)=>a.createdAt.localeCompare(b.createdAt))
+    .map(order => JSON.parse(JSON.stringify(order)));
   const totalDue = dueOrders.reduce((s,o)=>s+(o.due||0),0);
 
   if (totalDue === 0) { toast('No outstanding dues for this customer','warning'); return; }
@@ -522,28 +523,38 @@ function openCollectPayment(custId) {
     </div>
   `, { large: true, onOpen(m) {
     $('#collectBtn', m).onclick = () => {
-      let remaining = Math.max(0, Math.min(totalDue, +$('#payAmt', m).value || 0));
+      let remaining = Math.max(0, +$('#payAmt', m).value || 0);
       if (remaining === 0) { toast('Enter amount','error'); return; }
+      if (remaining > totalDue) { toast('Amount exceeds the displayed outstanding balance', 'error'); return; }
+      if (dueOrders.some(snapshot => !orderSnapshotIsCurrent(snapshot.id, snapshot))) {
+        toast('An invoice balance changed on another device. Refresh the ledger and try again.', 'warning');
+        return;
+      }
       const initialAmount = remaining;
 
       const method = $('#payMethod', m).value || 'cash';
       const nowIso = new Date().toISOString();
+      let invoicesApplied = 0;
 
-      dueOrders.forEach(o => {
+      dueOrders.forEach(snapshot => {
         if (remaining <= 0) return;
-        const apply = Math.min(remaining, o.due);
-        const newPaid = (o.paid||0) + apply;
-        const newDue = Math.max(0, o.total - newPaid);
+        const current = DB.get('orders', snapshot.id);
+        if (!current) return;
+        const liveDue = Math.max(0, (+current.total || 0) - (+current.paid || 0));
+        const apply = Math.min(remaining, liveDue);
+        if (apply <= 0) return;
+        const newPaid = (+current.paid || 0) + apply;
+        const newDue = Math.max(0, (+current.total || 0) - newPaid);
 
         // Keep the same audit trail the Orders page writes, so the money shows
         // up in the cash book / dashboard on the day it was actually collected.
-        const paymentsLog = appendPaymentReceipt(o, apply, method, 'Collected from ledger', {
+        const paymentsLog = appendPaymentReceipt(current, apply, method, 'Collected from ledger', {
           at: nowIso,
           recordedAt: nowIso,
           source: 'ledger'
         });
 
-        DB.update('orders', o.id, {
+        DB.update('orders', current.id, {
           paid: newPaid,
           due: newDue,
           isCredit: newDue > 0,
@@ -551,11 +562,12 @@ function openCollectPayment(custId) {
           paymentsLog
         });
         remaining -= apply;
+        invoicesApplied++;
       });
 
       closeModal();
-      if (typeof logAction === 'function') logAction('payment.receive', `${c.name}: ${fmtMoney(initialAmount)} across ${dueOrders.length} invoices`);
-      toast(`Payment of ${fmtMoney(initialAmount)} recorded across ${dueOrders.length} invoice(s)`, 'success');
+      if (typeof logAction === 'function') logAction('payment.receive', `${c.name}: ${fmtMoney(initialAmount)} across ${invoicesApplied} invoices`);
+      toast(`Payment of ${fmtMoney(initialAmount)} recorded across ${invoicesApplied} invoice(s)`, 'success');
       renderLedgerBody();
     };
   }});

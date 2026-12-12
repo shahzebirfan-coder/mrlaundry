@@ -56,11 +56,30 @@ function getOrderTotalPieces(orderOrItems) {
 
 function isoDay(d=new Date()) { return d.toISOString().slice(0,10); }
 
+function orderSnapshotIsCurrent(orderId, snapshot) {
+  if (!snapshot || typeof DB === 'undefined' || !DB.get) return false;
+  const current = DB.get('orders', orderId);
+  if (!current) return false;
+  if (snapshot.updatedAt && current.updatedAt && snapshot.updatedAt !== current.updatedAt) return false;
+  const fields = ['createdAt','total','paid','due','status','items','paymentsLog','paymentAdjustments','paymentBaseline','location','deliveryDate'];
+  return fields.every(field => JSON.stringify(current[field]) === JSON.stringify(snapshot[field]));
+}
+
+function requireOrderSnapshot(orderId, snapshot) {
+  if (orderSnapshotIsCurrent(orderId, snapshot)) return true;
+  toast('This invoice changed on another device. Close and reopen it before saving.', 'warning');
+  return false;
+}
+
 // Shared receipt helper so every payment-entry path stores a consistent, dated record.
 function appendPaymentReceipt(order, amount, method, note='', options={}) {
   const value = Math.max(0, Number(amount) || 0);
   const existing = Array.isArray(order && order.paymentsLog) ? [...order.paymentsLog] : [];
   if (!value) return existing;
+  if (options.sourceId) {
+    const duplicate = existing.find(payment => payment && payment.source === options.source && payment.sourceId === options.sourceId);
+    if (duplicate) return existing;
+  }
 
   const user = (typeof DB !== 'undefined' && DB.currentUser) ? (DB.currentUser() || {}) : {};
   const recordedAt = options.recordedAt || new Date().toISOString();
@@ -81,6 +100,24 @@ function appendPaymentReceipt(order, amount, method, note='', options={}) {
   if (options.source) receipt.source = options.source;
   if (options.sourceId) receipt.sourceId = options.sourceId;
   return [...existing, receipt];
+}
+
+function appendPaymentAdjustment(order, amount, note='', options={}) {
+  const value = Number(amount) || 0;
+  const existing = Array.isArray(order && order.paymentAdjustments) ? [...order.paymentAdjustments] : [];
+  if (!value) return existing;
+  const user = (typeof DB !== 'undefined' && DB.currentUser) ? (DB.currentUser() || {}) : {};
+  const at = options.at || new Date().toISOString();
+  return [...existing, {
+    id: 'adj_' + Date.now().toString(36) + Math.floor(Math.random() * 1000),
+    amount: value,
+    note: note || '',
+    by: user.username || 'unknown',
+    byName: user.name || '',
+    at,
+    updatedAt: at,
+    source: options.source || 'invoice-edit'
+  }];
 }
 
 // A customer-declared transfer date has day-level precision only. Use local noon

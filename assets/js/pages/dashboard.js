@@ -25,7 +25,9 @@ function renderDashboard() {
   // Also count first-payment-at-creation for legacy orders (no paymentsLog yet)
   for (const o of todayOrders) {
     const logged = Array.isArray(o.paymentsLog) ? o.paymentsLog.reduce((s,p)=>s+(p.amount||0),0) : 0;
-    const firstPay = (o.paid||0) - logged;
+    const firstPay = Number.isFinite(Number(o.paymentBaseline))
+      ? Math.max(0, Number(o.paymentBaseline))
+      : Math.max(0, (o.paid||0) - logged);
     if (firstPay > 0) {
       todayPayments.push({
         id: 'init_' + o.id,

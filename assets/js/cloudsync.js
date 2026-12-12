@@ -44,6 +44,38 @@ function getDeviceLabel() {
   return label;
 }
 
+function cloudStableStringify(value) {
+  if (Array.isArray(value)) return '[' + value.map(cloudStableStringify).join(',') + ']';
+  if (value && typeof value === 'object') {
+    return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + cloudStableStringify(value[key])).join(',') + '}';
+  }
+  return JSON.stringify(value);
+}
+
+function mergePaymentEventsById(...lists) {
+  const events = new Map();
+  lists.forEach(list => (Array.isArray(list) ? list : []).forEach(event => {
+    if (!event || !event.id) return;
+    const previous = events.get(event.id);
+    if (!previous) { events.set(event.id, event); return; }
+    const previousTs = +new Date(previous.updatedAt || previous.createdAt || 0) || 0;
+    const eventTs = +new Date(event.updatedAt || event.createdAt || 0) || 0;
+    const selected = eventTs > previousTs ? event : previous;
+    const merged = { ...selected };
+    if (['baseline','receipt'].includes(event.kind || previous.kind)) {
+      merged.amount = Math.max(Number(previous.amount) || 0, Number(event.amount) || 0);
+      if (previous.receipt && event.receipt) {
+        merged.receipt = {
+          ...(selected.receipt || {}),
+          amount: Math.max(Number(previous.receipt.amount) || 0, Number(event.receipt.amount) || 0)
+        };
+      }
+    }
+    events.set(event.id, merged);
+  }));
+  return Array.from(events.values());
+}
+
 const CLOUD = {
   CFG_KEY: 'mrLaundryFirebaseCfg',
   SHOP_KEY: 'mrLaundryShopId',
@@ -56,6 +88,8 @@ const CLOUD = {
   _initialMergeDone: false,
   _lastAppliedVersion: 0,
   _lastPushedJson: {},
+  _remotePaymentEventJson: new Map(),
+  _needsPush: false,
   _toastDebounceTimer: null,
 
   getConfig() {
@@ -114,6 +148,35 @@ const CLOUD = {
           const rTs = +new Date(rec.updatedAt || rec.createdAt || 0) || 0;
           const selected = rTs >= lTs ? rec : existing;
           const other = selected === rec ? existing : rec;
+
+          if (tbl === 'orders') {
+            byId[rec.id] = {
+              ...selected,
+              // Receipt IDs are immutable. Union both copies even if the newest
+              // order snapshot came from a stale payment form on another device.
+              paymentsLog: mergePaymentReceipts(rec.id, existing.paymentsLog, rec.paymentsLog),
+              paymentAdjustments: mergePaymentAdjustments(rec.id, existing.paymentAdjustments, rec.paymentAdjustments),
+              paymentBaseline: Math.max(orderPaymentBaselineCandidate(existing), orderPaymentBaselineCandidate(rec))
+            };
+            continue;
+          }
+
+          if (tbl === 'paymentEvents') {
+            const mergedEvent = { ...selected };
+            if (['baseline','receipt'].includes(mergedEvent.kind)) {
+              mergedEvent.amount = Math.max(Number(existing.amount) || 0, Number(rec.amount) || 0);
+              if (mergedEvent.kind === 'receipt' && existing.receipt && rec.receipt) {
+                const selectedReceipt = selected.receipt || {};
+                mergedEvent.receipt = {
+                  ...selectedReceipt,
+                  amount: Math.max(Number(existing.receipt.amount) || 0, Number(rec.receipt.amount) || 0)
+                };
+              }
+            }
+            byId[rec.id] = mergedEvent;
+            continue;
+          }
+
           // Older cloud product records won't have piecesPerItem. Keep a valid
           // value from the other copy instead of letting that schema omission
           // erase a locally configured physical-piece count.
@@ -143,7 +206,26 @@ const CLOUD = {
         merged[tbl] = r;
       }
     }
+    if (typeof reconcilePaymentLedger === 'function') reconcilePaymentLedger(merged);
     return merged;
+  },
+
+  async loadRemotePaymentEvents(tablesRef) {
+    const snapshot = await tablesRef.where('recordType', '==', 'payment-event').get();
+    const events = [];
+    const remoteMap = new Map();
+    snapshot.forEach(doc => {
+      const row = doc.data() || {};
+      if (typeof row.data !== 'string') throw new Error(`payment event ${doc.id} has no payload`);
+      let event;
+      try { event = JSON.parse(row.data); }
+      catch (error) { throw new Error(`payment event ${doc.id} is corrupt: ${error.message}`); }
+      if (!event || !event.id || !event.orderId) throw new Error(`payment event ${doc.id} has no ID or invoice reference`);
+      events.push(event);
+      remoteMap.set(event.id, cloudStableStringify(event));
+    });
+    this._remotePaymentEventJson = remoteMap;
+    return events;
   },
 
   /* ============== PUSH (CHUNKED) ============== */
@@ -155,7 +237,9 @@ const CLOUD = {
     try {
       const db = await this.init();
       const shopId = this.getShopId();
-      const data = DB._data;
+      // Freeze one consistent local snapshot. Writes that happen during this
+      // async push are queued and sent again after this snapshot completes.
+      const data = JSON.parse(JSON.stringify(DB._data));
       const version = Date.now();
       const myDeviceId = getDeviceId();
       const username = DB.currentUser()?.username || 'unknown';
@@ -165,10 +249,12 @@ const CLOUD = {
       const tableMeta = {};
       let totalSize = 0;
 
-      // Write each table — single doc OR chunked
+      // Write each snapshot table — paymentEvents use immutable per-event docs
+      // below so concurrent devices cannot replace one another's receipts.
       for (const tbl of Object.keys(data)) {
         const json = JSON.stringify(data[tbl] ?? null);
         totalSize += json.length;
+        if (tbl === 'paymentEvents') continue;
         
         // OPTIMIZATION: Only push if data actually changed to save Firebase Quota
         if (this._lastPushedJson[tbl] === json) {
@@ -182,8 +268,6 @@ const CLOUD = {
           continue;
         }
         
-        this._lastPushedJson[tbl] = json;
-
         if (json.length < MAX_DOC_SIZE) {
           tableMeta[tbl] = { chunks: 1, size: json.length };
           await tablesRef.doc(tbl).set({
@@ -209,6 +293,32 @@ const CLOUD = {
             });
           }
         }
+        this._lastPushedJson[tbl] = json;
+      }
+
+      // Append/update payment events as independent documents. Distinct cashier
+      // receipts therefore survive concurrent whole-table snapshot writes. A
+      // bounded batch keeps first-sync backfills practical without hitting the
+      // Firestore 500-write batch limit.
+      const paymentEvents = (Array.isArray(data.paymentEvents) ? data.paymentEvents : [])
+        .filter(event => event && event.id && event.orderId)
+        .filter(event => this._remotePaymentEventJson.get(event.id) !== cloudStableStringify(event));
+      for (let i = 0; i < paymentEvents.length; i += 400) {
+        const batchEvents = paymentEvents.slice(i, i + 400);
+        const batch = db.batch();
+        batchEvents.forEach(event => {
+          const eventDocId = 'paymentEvent__' + encodeURIComponent(String(event.id));
+          batch.set(tablesRef.doc(eventDocId), {
+            recordType: 'payment-event',
+            eventId: event.id,
+            data: JSON.stringify(event),
+            version,
+            deviceId: myDeviceId,
+            updatedAt: serverTs
+          });
+        });
+        await batch.commit();
+        batchEvents.forEach(event => this._remotePaymentEventJson.set(event.id, cloudStableStringify(event)));
       }
 
       this._lastPushedMeta = tableMeta;
@@ -225,6 +335,7 @@ const CLOUD = {
       });
 
       this._lastAppliedVersion = version;
+      this._needsPush = false;
       localStorage.setItem(this.LAST_SYNC_KEY, new Date().toISOString());
       console.log(`[CloudSync] Pushed ${Object.keys(tableMeta).length} tables (${Math.round(totalSize/1024)}KB)`);
     } finally {
@@ -238,15 +349,19 @@ const CLOUD = {
     const db = await this.init();
     const shopId = this.getShopId();
     const mainDoc = await db.collection('shops').doc(shopId).get();
-    if (!mainDoc.exists) return false;
+    if (!mainDoc.exists) {
+      this._remotePaymentEventJson = new Map();
+      this._needsPush = false;
+      return false;
+    }
 
     const meta = mainDoc.data();
     let remoteData = null;
+    const tablesRef = db.collection('shops').doc(shopId).collection('tables');
 
     // New chunked format
     if (meta._format === 'chunked-v1' && meta.tables) {
       remoteData = {};
-      const tablesRef = db.collection('shops').doc(shopId).collection('tables');
 
       // ALL-OR-NOTHING: a single failed table aborts the WHOLE pull.
       // (Previously a failed read became [] and the follow-up push
@@ -291,6 +406,10 @@ const CLOUD = {
       throw new Error('cloud document has no recognised data format; refusing to overwrite it');
     }
 
+    const legacyPaymentEvents = Array.isArray(remoteData.paymentEvents) ? remoteData.paymentEvents : [];
+    const appendOnlyPaymentEvents = await this.loadRemotePaymentEvents(tablesRef);
+    remoteData.paymentEvents = mergePaymentEventsById(legacyPaymentEvents, appendOnlyPaymentEvents);
+
     const merged = this.mergeData(DB._data, remoteData);
     // Cloud may still contain product rows written before piecesPerItem existed.
     // Migrate the merged rows before saving; startup then pushes the normalized
@@ -298,6 +417,11 @@ const CLOUD = {
     if (typeof normalizeProductPiecesPerItem === 'function') {
       normalizeProductPiecesPerItem(merged.products);
     }
+    const remotePaymentEvents = new Map((remoteData.paymentEvents || []).map(event => [event.id, event]));
+    this._needsPush = (merged.paymentEvents || []).some(event => {
+      const remoteEvent = remotePaymentEvents.get(event.id);
+      return !remoteEvent || cloudStableStringify(remoteEvent) !== cloudStableStringify(event);
+    });
     DB._data = merged;
     this._suppressPush = true;
     try { DB.save(); } finally { this._suppressPush = false; }
@@ -322,6 +446,9 @@ const CLOUD = {
 
       try {
         await this.pullAndMerge();
+        // Republish any locally known payment receipts missing from the remote
+        // append-only journal; this heals stale whole-table snapshots.
+        if (this._needsPush) await this.push();
         clearTimeout(this._toastDebounceTimer);
         this._toastDebounceTimer = setTimeout(() => {
           if (typeof toast === 'function') {
@@ -340,7 +467,7 @@ const CLOUD = {
     const db = await this.init();
     const shopId = this.getShopId();
     const mainDoc = await db.collection('shops').doc(shopId).get();
-    if (!mainDoc.exists) return null;
+    if (!mainDoc.exists) { this._remotePaymentEventJson = new Map(); return null; }
     const meta = mainDoc.data();
     if (meta._format === 'chunked-v1' && meta.tables) {
       const result = {};
@@ -363,9 +490,21 @@ const CLOUD = {
           }
         }
       }
+      result.paymentEvents = mergePaymentEventsById(
+        Array.isArray(result.paymentEvents) ? result.paymentEvents : [],
+        await this.loadRemotePaymentEvents(tablesRef)
+      );
+      if (typeof reconcilePaymentLedger === 'function') reconcilePaymentLedger(result);
       return result;
     } else if (meta.data) {
-      return JSON.parse(meta.data);
+      const result = JSON.parse(meta.data);
+      const tablesRef = db.collection('shops').doc(shopId).collection('tables');
+      result.paymentEvents = mergePaymentEventsById(
+        Array.isArray(result.paymentEvents) ? result.paymentEvents : [],
+        await this.loadRemotePaymentEvents(tablesRef)
+      );
+      if (typeof reconcilePaymentLedger === 'function') reconcilePaymentLedger(result);
+      return result;
     }
     return null;
   },

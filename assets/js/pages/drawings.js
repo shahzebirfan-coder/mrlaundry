@@ -397,24 +397,20 @@ function calculateAllBalances() {
 
   const received = { cash: 0, jazzcash: 0, easypaisa: 0, bank: 0, card: 0, cheque: 0, online: 0, credit: 0 };
 
-  // Tally payments received (from paymentsLog + initial payment at booking)
+  // Tally immutable receipts plus the one-time opening balance on legacy orders.
   for (const o of orders) {
-    if (Array.isArray(o.paymentsLog) && o.paymentsLog.length) {
-      for (const p of o.paymentsLog) {
-        const method = (p.method || 'cash').toLowerCase();
-        received[method] = (received[method] || 0) + (p.amount || 0);
-      }
-      // Initial payment at booking (if any) — paid minus what's already in log
-      const logged = o.paymentsLog.reduce((s,p) => s + (p.amount || 0), 0);
-      const firstPay = (o.paid || 0) - logged;
-      if (firstPay > 0) {
-        const method = (o.paymentMethod || 'cash').toLowerCase();
-        received[method] = (received[method] || 0) + firstPay;
-      }
-    } else if ((o.paid || 0) > 0) {
-      // Legacy orders — all initial payment counts to paymentMethod
-      const method = (o.paymentMethod || 'cash').toLowerCase();
-      received[method] = (received[method] || 0) + (o.paid || 0);
+    const logs = Array.isArray(o.paymentsLog) ? o.paymentsLog : [];
+    for (const p of logs) {
+      const method = (p.method || 'cash').toLowerCase();
+      received[method] = (received[method] || 0) + (p.amount || 0);
+    }
+    const logged = logs.reduce((s,p) => s + (p.amount || 0), 0);
+    const firstPay = Number.isFinite(Number(o.paymentBaseline))
+      ? Math.max(0, Number(o.paymentBaseline))
+      : Math.max(0, (o.paid || 0) - logged);
+    if (firstPay > 0) {
+      const method = (o.initialPaymentMethod || o.paymentMethod || 'cash').toLowerCase();
+      received[method] = (received[method] || 0) + firstPay;
     }
   }
 
