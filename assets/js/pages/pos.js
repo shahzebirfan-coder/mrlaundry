@@ -731,8 +731,8 @@ function openPaymentDialog(orderMeta) {
     <div id="orderSaveError" role="alert" aria-live="polite" style="display:none;margin:10px 0;padding:10px 12px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:13px;font-weight:600;"></div>
 
     <div class="modal-footer">
-      <button class="btn btn-ghost" id="backBtn">← Back</button>
-      <button class="btn btn-success" id="confirmBtn">✅ Save & Print Invoice</button>
+      <button type="button" class="btn btn-ghost" id="backBtn">← Back</button>
+      <button type="button" class="btn btn-success" id="confirmBtn">✅ Save & Print Invoice</button>
     </div>
   `;
   const paymentModal = openModal(html, { large: true, onOpen(m) {
@@ -837,7 +837,7 @@ function openPaymentDialog(orderMeta) {
         confirmBtn.disabled = false;
         confirmBtn.innerHTML = confirmBtnLabel;
         orderSaveError.textContent = DB.isStorageQuotaError && DB.isStorageQuotaError(error)
-          ? 'Device storage is full. The order and payment were not saved and no invoice was created. Keep this screen open and contact the administrator; do not repeatedly retry.'
+          ? 'Device storage is full. No order/payment was saved and no invoice was created. Keep this screen open; ask an administrator to download a backup and run Settings → Photo Cleanup → Clean Up Now. Do not repeatedly retry.'
           : 'The order could not be saved, so no invoice was created. Your cart is still here. Contact the administrator if the problem continues.';
         orderSaveError.style.display = 'block';
         try { orderSaveError.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}

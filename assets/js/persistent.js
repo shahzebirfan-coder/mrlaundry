@@ -165,11 +165,17 @@ const Persistent = {
 function showStorageStatus() {
   Persistent.getStorageInfo().then(info => {
     if (!info) return alert('Storage API not available');
+    const dbStats = typeof DB !== 'undefined' && typeof DB.storageStats === 'function' ? DB.storageStats() : null;
+    const remainingMB = Math.max(0, (info.quota * 1024 - info.used) / 1024);
+    const largestTables = dbStats && Array.isArray(dbStats.tables)
+      ? dbStats.tables.slice(0, 5).map(row => `${row.table}: ${Math.round(row.chars / 1024)} KB`).join('\n')
+      : 'Not available';
     const msg = `📊 Browser Storage Status:\n\n` +
       `✅ Persistent: ${info.isPersistent ? 'YES — data will not be auto-cleared' : 'NO — browser may clear data'}\n` +
-      `📦 Used: ${info.used} KB\n` +
-      `💾 Available: ${info.quota} MB\n\n` +
-      `${info.isPersistent ? '🎉 Your data is safe!' : '⚠️ Click "Enable Persistent Storage" to prevent data loss'}`;
+      `📦 Origin storage used: ${info.used} KB\n` +
+      `💾 Estimated origin quota: ${info.quota} MB (about ${remainingMB.toFixed(1)} MB remaining)\n` +
+      (dbStats ? `\nLocal POS data: about ${Math.round(dbStats.totalChars / 1024)} KB\nLargest tables:\n${largestTables}\n` : '') +
+      `\n${info.isPersistent ? 'Storage persistence is enabled; it does not increase localStorage capacity.' : '⚠️ Persistent storage is not enabled; browser may clear data.'}`;
     alert(msg);
   });
 }

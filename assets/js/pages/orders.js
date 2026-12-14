@@ -639,9 +639,10 @@ function openReceivePayment(orderId) {
       </label>
     </div>
 
+    <div id="rcvSaveError" role="alert" aria-live="polite" style="display:none;margin:10px 0;padding:10px 12px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:13px;font-weight:600;"></div>
     <div class="modal-footer">
-      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-success btn-lg" id="rcvSave">${t('rcv.confirmBtn')}</button>
+      <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+      <button type="button" class="btn btn-success btn-lg" id="rcvSave">${t('rcv.confirmBtn')}</button>
     </div>
   `;
 
@@ -651,7 +652,11 @@ function openReceivePayment(orderId) {
       $('#rcvAmt', m).value = v === 'full' ? o.due : Math.round(o.due/2);
     });
 
-    $('#rcvSave', m).onclick = () => {
+    const saveBtn = $('#rcvSave', m);
+    const saveBtnLabel = saveBtn.innerHTML;
+    const saveError = $('#rcvSaveError', m);
+    saveBtn.onclick = () => {
+      if (saveBtn.disabled) return;
       const current = DB.get('orders', orderId);
       if (!current) { toast('Invoice not found', 'error'); return; }
       const amt = Math.max(0, +$('#rcvAmt', m).value || 0);
@@ -675,14 +680,31 @@ function openReceivePayment(orderId) {
       const paymentsLog = appendPaymentReceipt(current, amt, method, note, { source: 'receive-payment' });
       const payRecord = paymentsLog[paymentsLog.length - 1];
 
-      DB.update('orders', orderId, {
-        paid: newPaid,
-        due: newDue,
-        isCredit: newDue > 0,
-        paymentMethod: method, // latest method
-        status: newStatus,
-        paymentsLog
-      });
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving payment…';
+      saveError.style.display = 'none';
+      saveError.textContent = '';
+      try {
+        const updated = DB.update('orders', orderId, {
+          paid: newPaid,
+          due: newDue,
+          isCredit: newDue > 0,
+          paymentMethod: method, // latest method
+          status: newStatus,
+          paymentsLog
+        });
+        if (!updated) throw new Error('Payment update did not save');
+      } catch (error) {
+        console.error('[Orders] Could not save received payment:', error);
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = saveBtnLabel;
+        saveError.textContent = DB.isStorageQuotaError && DB.isStorageQuotaError(error)
+          ? 'Device storage is full. This payment and receipt were not saved; the invoice balance is unchanged. Keep this window open; ask an administrator to download a backup and run Settings → Photo Cleanup → Clean Up Now. Do not repeatedly retry.'
+          : 'This payment could not be saved; the invoice balance is unchanged. Keep this window open and contact the administrator.';
+        saveError.style.display = 'block';
+        try { saveError.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+        return;
+      }
 
       if (typeof logAction === 'function') {
         logAction('payment.receive', `${invNo}: ${fmtMoney(amt)} via ${method}${note?' ('+note+')':''}`);

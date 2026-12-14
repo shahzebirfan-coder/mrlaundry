@@ -293,6 +293,28 @@ function renderSettings() {
   if ($('#openQRBtn')) $('#openQRBtn').onclick = () => openQRMenuPoster();
   if ($('#openARBtn')) $('#openARBtn').onclick = () => openAutoReplyEditor();
   if ($('#checkStorageBtn')) $('#checkStorageBtn').onclick = () => showStorageStatus();
+  if ($('#cleanupNowBtn')) $('#cleanupNowBtn').onclick = () => confirmDialog(
+    `Clean up photos only from delivered orders older than ${Math.max(1, +($('#sPhotoDays')?.value || 30))} days? Orders, invoices, and payment records will be kept. Download a backup first if these photos may still be needed.`,
+    () => {
+      const info = $('#photoStorageInfo');
+      try {
+        const result = cleanupOldPhotos(true);
+        if (!result.removed) {
+          if (info) info.textContent = `No delivered-order photos older than ${Math.max(1, +($('#sPhotoDays')?.value || 30))} days were eligible for cleanup.`;
+          toast('No eligible delivered-order photos found', 'warning');
+          return;
+        }
+        if (info) info.textContent = `Removed ${result.removed} photo(s), about ${Math.round(result.freed / 1024)} KB. Orders, invoices, and payments were kept.`;
+        toast(`Cleaned ${result.removed} expired delivered-order photo(s)`, 'success');
+      } catch (error) {
+        console.error('[Settings] Photo cleanup could not be saved:', error);
+        if (info) info.textContent = 'Cleanup could not be persisted. No further cleanup was attempted; ask the administrator to back up and inspect this device.';
+        toast(DB.isStorageQuotaError && DB.isStorageQuotaError(error)
+          ? 'Storage is still full. Photos were not confirmed saved as cleaned; contact the administrator.'
+          : 'Photo cleanup failed; contact the administrator.', 'error');
+      }
+    }
+  );
   if ($('#openWaTplBtn'))  $('#openWaTplBtn').onclick  = () => openWhatsAppTemplateEditor();
   if ($('#openGDriveBtn')) $('#openGDriveBtn').onclick = () => {
     promptPasswordModal('Access GDrive Settings', (pwd) => {
