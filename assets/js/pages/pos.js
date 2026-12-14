@@ -342,6 +342,7 @@ function openBookingForm() {
     <div style="background:#dbeafe;border-left:4px solid #3b82f6;padding:10px 12px;border-radius:8px;margin-bottom:10px;font-size:12px;color:#1e40af;">
       💡 <b>Tip:</b> Type the customer's phone number — if they exist, all their details fill automatically!
     </div>
+    <div id="bookingValidation" role="alert" aria-live="polite" style="display:none;margin:10px 0;padding:10px 12px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:13px;font-weight:600;"></div>
     <div class="form-row">
       <div class="field" style="position:relative;">
         <label>Contact Number *</label>
@@ -442,8 +443,8 @@ function openBookingForm() {
     </div>
 
     <div class="modal-footer">
-      <button class="btn btn-ghost" id="cancelBtn">Cancel</button>
-      <button class="btn btn-primary" id="nextBtn">Next → Payment 💳</button>
+      <button type="button" class="btn btn-ghost" id="cancelBtn">Cancel</button>
+      <button type="button" class="btn btn-primary" id="nextBtn">Next → Payment 💳</button>
     </div>
   `;
   openModal(html, { large: true, onOpen(m) {
@@ -457,6 +458,24 @@ function openBookingForm() {
     const phoneSug = $('#custSuggest', m);
     const nameSug  = $('#nameSuggest', m);
     const foundBadge = $('#custFoundBadge', m);
+    const bookingValidation = $('#bookingValidation', m);
+    const nextBtn = $('#nextBtn', m);
+    const nextBtnLabel = nextBtn.innerHTML;
+
+    const clearBookingValidation = () => {
+      bookingValidation.style.display = 'none';
+      bookingValidation.textContent = '';
+    };
+    const showBookingValidation = (message, field) => {
+      bookingValidation.textContent = message;
+      bookingValidation.style.display = 'block';
+      setTimeout(() => {
+        const target = field || bookingValidation;
+        try { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+        if (field && typeof field.focus === 'function') field.focus();
+      }, 0);
+    };
+    [nameInp, phoneInp].forEach(field => field.addEventListener('input', clearBookingValidation));
 
     const fillCustomer = (c) => {
       nameInp.value  = c.name || '';
@@ -582,34 +601,57 @@ function openBookingForm() {
       toast('Loyalty number generated','success');
     };
     $('#cancelBtn', m).onclick = closeModal;
-    $('#nextBtn', m).onclick = () => {
-      const name = $('#bCustName', m).value.trim();
-      const phone = $('#bCustPhone', m).value.trim();
-      if (!name) { toast('Customer name required','error'); return; }
-      if (!phone) { toast('Contact number required','error'); return; }
+    nextBtn.type = 'button';
+    nextBtn.onclick = () => {
+      if (nextBtn.disabled) return;
+      const name = nameInp.value.trim();
+      const phone = phoneInp.value.trim();
+      if (!name) {
+        showBookingValidation('Customer name is required. Enter it above to continue.', nameInp);
+        return;
+      }
+      if (!phone) {
+        showBookingValidation('Contact number is required. Enter it above to continue.', phoneInp);
+        return;
+      }
+      clearBookingValidation();
+      nextBtn.disabled = true;
+      nextBtn.textContent = 'Opening payment…';
 
-      // Save / update customer
-      let customer = DB.all('customers').find(c => c.phone === phone && c.id !== 'cu1');
-      const custData = {
-        name, phone,
-        address: $('#bCustAddr', m).value.trim(),
-        loyaltyNo: $('#bLoyaltyNo', m).value.trim(),
-        loyaltyDiscountPercent: Math.max(0, +$('#bLoyaltyPct', m).value || 0),
-        loyaltyActive: $('#bLoyaltyActive', m).checked
-      };
-      if (customer) customer = DB.update('customers', customer.id, custData);
-      else customer = DB.insert('customers', custData);
-      posState.customerId = customer.id;
+      try {
+        // Save / update customer before opening payment. Keep this form open if
+        // anything fails so the cashier can retry without losing their details.
+        let customer = DB.all('customers').find(c => c.phone === phone && c.id !== 'cu1');
+        const custData = {
+          name, phone,
+          address: addrInp.value.trim(),
+          loyaltyNo: loyNoInp.value.trim(),
+          loyaltyDiscountPercent: Math.max(0, +loyPctInp.value || 0),
+          loyaltyActive: loyActInp.checked
+        };
+        if (customer) customer = DB.update('customers', customer.id, custData);
+        else customer = DB.insert('customers', custData);
+        if (!customer || !customer.id) throw new Error('Customer could not be saved');
+        posState.customerId = customer.id;
 
-      const deliveryTypeEl = m.querySelector('input[name="bDelType"]:checked');
-      const orderMeta = {
-        deliveryDate: $('#bDeliveryDate', m).value,
-        deliveryType: deliveryTypeEl ? deliveryTypeEl.value : 'hanger',
-        notes: $('#bNotes', m).value.trim(),
-        bookingDate: bookingDateIso
-      };
-      closeModal();
-      openPaymentDialog(orderMeta);
+        const deliveryTypeEl = m.querySelector('input[name="bDelType"]:checked');
+        const orderMeta = {
+          deliveryDate: $('#bDeliveryDate', m).value,
+          deliveryType: deliveryTypeEl ? deliveryTypeEl.value : 'hanger',
+          notes: $('#bNotes', m).value.trim(),
+          bookingDate: bookingDateIso
+        };
+        if (openPaymentDialog(orderMeta) === false) {
+          nextBtn.disabled = false;
+          nextBtn.innerHTML = nextBtnLabel;
+          showBookingValidation('Customer details could not be loaded. Please check the name and phone and try again.', null);
+        }
+      } catch (error) {
+        console.error('[POS] Could not open payment step:', error);
+        nextBtn.disabled = false;
+        nextBtn.innerHTML = nextBtnLabel;
+        showBookingValidation('Could not continue to payment. No order has been booked; please try again.', null);
+      }
     };
   }});
 }
@@ -618,6 +660,10 @@ function openBookingForm() {
 function openPaymentDialog(orderMeta) {
   const tot = calcCartTotals();
   const cust = DB.get('customers', posState.customerId);
+  if (!cust) {
+    toast('Customer details could not be loaded. Please try again.','error');
+    return false;
+  }
 
   const html = `
     <h3>💳 Payment</h3>
@@ -688,7 +734,7 @@ function openPaymentDialog(orderMeta) {
       <button class="btn btn-success" id="confirmBtn">✅ Save & Print Invoice</button>
     </div>
   `;
-  openModal(html, { large: true, onOpen(m) {
+  const paymentModal = openModal(html, { large: true, onOpen(m) {
     let currentType = 'paid';
     const tabs = $$('.pay-tab', m);
     tabs.forEach(tb => tb.onclick = () => {
@@ -786,6 +832,7 @@ function openPaymentDialog(orderMeta) {
       openInvoice(saved.id);
     };
   }});
+  return !!paymentModal;
 }
 
 /* ===== QUICK ADD ===== */
