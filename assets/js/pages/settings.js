@@ -369,9 +369,28 @@ function renderSettings() {
 
 /* Global backup helper — usable from topbar / banner too */
 function doBackup() {
-  downloadFile(`mr-laundry-backup-${isoDay()}.json`, DB.exportJSON());
-  localStorage.setItem('mrLaundryLastBackup', new Date().toISOString());
+  let backupJson;
+  try {
+    backupJson = DB.exportJSON();
+    downloadFile(`mr-laundry-backup-${isoDay()}.json`, backupJson);
+  } catch (error) {
+    console.error('[Backup] Could not create/download local backup:', error);
+    toast('Backup could not be downloaded. Keep this device open and contact the administrator.', 'error');
+    return false;
+  }
+
+  // The file download is the backup. Remembering its timestamp is optional and
+  // must not turn a successful download into an apparent failure when storage
+  // is already at quota.
+  try {
+    localStorage.setItem('mrLaundryLastBackup', new Date().toISOString());
+  } catch (error) {
+    console.warn('[Backup] File was downloaded, but its local timestamp could not be saved:', error);
+    toast('Backup download started. Verify the JSON file in Downloads; this device could not save the backup date because storage is full.', 'warning');
+    return true;
+  }
   toast('Backup downloaded','success');
+  return true;
 }
 
 function openSubscriptionManager() {
