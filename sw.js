@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mr-laundry-pos-v63';
+const CACHE_NAME = 'mr-laundry-pos-v64';
 const urlsToCache = [
   './',
   './index.html',
