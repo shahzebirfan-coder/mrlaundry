@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mr-laundry-pos-v65';
+const CACHE_NAME = 'mr-laundry-pos-v67';
 const urlsToCache = [
   './',
   './index.html',
@@ -34,6 +34,7 @@ const urlsToCache = [
   './assets/js/shortcuts.js',
   './assets/js/sounds.js',
   './assets/js/thermal-logo.js',
+  './assets/js/vendor/lz-string.min.js',
   './assets/js/vendor/jspdf.umd.min.js',
   './assets/js/vendor/html2canvas.min.js',
   './assets/js/utils.js',
