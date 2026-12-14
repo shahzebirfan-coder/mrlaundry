@@ -1,22 +1,36 @@
 /* ===================== ACTIVITY AUDIT LOG ===================== */
 function logAction(action, details) {
   const user = DB.currentUser();
-  if (!user) return;
-  DB.insert('auditLog', {
-    action,
-    details: details || '',
-    userId: user.id,
-    userName: user.name,
-    username: user.username,
-    role: user.role,
-    timestamp: new Date().toISOString()
-  });
-  // Auto-trim to last 5000 entries
+  if (!user) return false;
+  try {
+    DB.insert('auditLog', {
+      action,
+      details: details || '',
+      userId: user.id,
+      userName: user.name,
+      username: user.username,
+      role: user.role,
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    // Activity logging is secondary to the business action. A full local DB
+    // must not leave a payment/order form stuck after its primary save succeeds.
+    console.warn('[AuditLog] Could not save activity record:', error);
+    return false;
+  }
+  // Auto-trim to last 5000 entries. Keep the successfully saved log entry if
+  // the optional trim itself cannot be persisted due to quota.
   const log = DB.all('auditLog');
   if (log.length > 5000) {
+    const previous = DB._data.auditLog;
     DB._data.auditLog = log.slice(-5000);
-    DB.save();
+    try { DB.save(); }
+    catch (error) {
+      DB._data.auditLog = previous;
+      console.warn('[AuditLog] Could not trim old activity records:', error);
+    }
   }
+  return true;
 }
 
 let auditFilter = { search:'', user:'all', action:'all', dateFrom:'', dateTo:'' };

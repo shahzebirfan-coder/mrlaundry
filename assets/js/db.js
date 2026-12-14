@@ -60,7 +60,7 @@ function isLocalStorageQuotaError(error) {
 
 function makeLocalStorageQuotaError(cause, charCount, compactedImages, removedPhotos) {
   const error = new Error(
-    'This device browser storage is full. The order/invoice was not saved. Product thumbnails were compacted and eligible expired delivered-order photos were cleaned, but more space is still needed. Back up/sync this device and contact the administrator before retrying.'
+    'Device browser storage is full. This write was not saved. The app compacted duplicate order thumbnails and attempted cleanup of only eligible expired delivered-order photos; if none qualify, no photos are removed. Back up this device and contact the administrator before retrying.'
   );
   error.name = 'StorageQuotaError';
   error.code = 'LOCAL_STORAGE_QUOTA';
@@ -799,6 +799,50 @@ const DB = {
       throw error;
     }
     return rows[i];
+  },
+  // Persist a business update and its audit record in one localStorage write.
+  // This is useful for payments: a second full-DB save for logging can be slow
+  // or fail at quota after the payment itself already committed.
+  updateWithAudit(table, id, patch, action, details) {
+    const previousAuditLog = this._data.auditLog;
+    const hadAuditLog = Object.prototype.hasOwnProperty.call(this._data, 'auditLog');
+    const user = this.currentUser();
+    let auditRecorded = false;
+    if (user) {
+      const stamp = new Date().toISOString();
+      const nextAuditLog = Array.isArray(previousAuditLog) ? previousAuditLog.slice() : [];
+      nextAuditLog.push({
+        id: 'a' + Date.now().toString(36) + Math.floor(Math.random() * 1000),
+        action: action || '',
+        details: details || '',
+        userId: user.id,
+        userName: user.name,
+        username: user.username,
+        role: user.role,
+        timestamp: stamp,
+        createdAt: stamp,
+        updatedAt: stamp
+      });
+      this._data.auditLog = nextAuditLog.length > 5000 ? nextAuditLog.slice(-5000) : nextAuditLog;
+      auditRecorded = true;
+    }
+
+    const restoreAuditLog = () => {
+      if (!auditRecorded) return;
+      if (hadAuditLog) this._data.auditLog = previousAuditLog;
+      else delete this._data.auditLog;
+    };
+    try {
+      const updated = this.update(table, id, patch);
+      if (!updated) {
+        restoreAuditLog();
+        return null;
+      }
+      return { record: updated, auditRecorded };
+    } catch (error) {
+      restoreAuditLog();
+      throw error;
+    }
   },
   remove(table, id) {
     const rows = this._data[table] || [];

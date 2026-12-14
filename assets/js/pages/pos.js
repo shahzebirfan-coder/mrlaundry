@@ -837,7 +837,7 @@ function openPaymentDialog(orderMeta) {
         confirmBtn.disabled = false;
         confirmBtn.innerHTML = confirmBtnLabel;
         orderSaveError.textContent = DB.isStorageQuotaError && DB.isStorageQuotaError(error)
-          ? 'Device storage is full. No order/payment was saved and no invoice was created. Keep this screen open; ask an administrator to download a backup and run Settings → Photo Cleanup → Clean Up Now. Do not repeatedly retry.'
+          ? 'Device storage is full. No order/payment was saved and no invoice was created. Keep this screen open. Do not retry or clear browser data. Ask an administrator to download a backup and check Settings → Check Storage before any retry.'
           : 'The order could not be saved, so no invoice was created. Your cart is still here. Contact the administrator if the problem continues.';
         orderSaveError.style.display = 'block';
         try { orderSaveError.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}

@@ -684,35 +684,54 @@ function openReceivePayment(orderId) {
       saveBtn.textContent = 'Saving payment…';
       saveError.style.display = 'none';
       saveError.textContent = '';
+      const auditDetails = `${invNo}: ${fmtMoney(amt)} via ${method}${note?' ('+note+')':''}`;
+      let auditSaved = true;
       try {
-        const updated = DB.update('orders', orderId, {
+        const patch = {
           paid: newPaid,
           due: newDue,
           isCredit: newDue > 0,
           paymentMethod: method, // latest method
           status: newStatus,
           paymentsLog
-        });
+        };
+        let updated;
+        if (typeof DB.updateWithAudit === 'function') {
+          const result = DB.updateWithAudit('orders', orderId, patch, 'payment.receive', auditDetails);
+          updated = result && result.record;
+          auditSaved = !!(result && result.auditRecorded);
+        } else {
+          // Compatibility with older DB builds. The audit write is secondary;
+          // never strand the cashier after the payment itself has committed.
+          updated = DB.update('orders', orderId, patch);
+          if (updated && typeof logAction === 'function') {
+            try { auditSaved = logAction('payment.receive', auditDetails) !== false; }
+            catch (auditError) {
+              auditSaved = false;
+              console.warn('[Orders] Payment was saved, but the audit entry failed:', auditError);
+            }
+          }
+        }
         if (!updated) throw new Error('Payment update did not save');
       } catch (error) {
         console.error('[Orders] Could not save received payment:', error);
         saveBtn.disabled = false;
         saveBtn.innerHTML = saveBtnLabel;
         saveError.textContent = DB.isStorageQuotaError && DB.isStorageQuotaError(error)
-          ? 'Device storage is full. This payment and receipt were not saved; the invoice balance is unchanged. Keep this window open; ask an administrator to download a backup and run Settings → Photo Cleanup → Clean Up Now. Do not repeatedly retry.'
+          ? 'Device storage is full. This payment and receipt were not saved; the invoice balance is unchanged. Keep this window open. Do not retry or clear browser data. Ask an administrator to download a backup and check Settings → Check Storage before any retry.'
           : 'This payment could not be saved; the invoice balance is unchanged. Keep this window open and contact the administrator.';
         saveError.style.display = 'block';
         try { saveError.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
         return;
       }
 
-      if (typeof logAction === 'function') {
-        logAction('payment.receive', `${invNo}: ${fmtMoney(amt)} via ${method}${note?' ('+note+')':''}`);
-      }
-
-      // Sound + toast
+      // The financial write is complete. A missing audit record is secondary
+      // and must never leave the cashier with an ambiguous, disabled dialog.
       if (typeof SoundFX !== 'undefined') try { SoundFX.play('cash'); } catch(e){}
       toast(`✅ ${t('rcv.received')} ${fmtMoney(amt)} ${t('rcv.via')} ${method}`, 'success');
+      if (!auditSaved) {
+        toast('Payment is saved, but its activity log could not be saved. Do not submit this payment again; contact the administrator.', 'warning');
+      }
 
       // WhatsApp prompt if status changed
       if (newStatus !== oldStatus && typeof maybePromptWhatsAppOnStatus === 'function' && !sessionStorage.getItem('mrLaundryWaPause')) {
