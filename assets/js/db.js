@@ -6,6 +6,71 @@
 const DB_KEY = 'mrLaundryDB';
 const SESSION_KEY = 'mrLaundrySession';
 
+function isEmbeddedImageData(value) {
+  return typeof value === 'string' && /^data:image\//i.test(value);
+}
+
+// Product thumbnails belong in the products table, not copied into every
+// historical order line. The order keeps its product ID and all sale facts.
+function compactOrderItemImages(data) {
+  if (!data || !Array.isArray(data.orders)) return 0;
+  let compacted = 0;
+  data.orders.forEach(order => {
+    if (!order || !Array.isArray(order.items)) return;
+    order.items.forEach(item => {
+      if (item && isEmbeddedImageData(item.image)) {
+        item.image = '';
+        compacted++;
+      }
+    });
+  });
+  return compacted;
+}
+
+// Honor the shop's existing photo-retention setting, but do it in one batch.
+// This is also the last non-financial recovery step before reporting a quota
+// failure; customer, order, payment, and invoice records are never discarded.
+function removeExpiredDeliveredOrderPhotos(data, now = Date.now(), force = false) {
+  const settings = data && data.settings ? data.settings : {};
+  if (!force && settings.photoAutoCleanup === false) return { removed: 0, freed: 0 };
+  const retention = Number(settings.photoRetentionDays);
+  const retentionDays = Number.isFinite(retention) && retention > 0 ? retention : 30;
+  const cutoff = now - retentionDays * 86400000;
+  let removed = 0;
+  let freed = 0;
+  (data && Array.isArray(data.orders) ? data.orders : []).forEach(order => {
+    if (!order || String(order.status || '').toLowerCase() !== 'delivered' || !Array.isArray(order.photos) || !order.photos.length) return;
+    const createdAt = Date.parse(order.createdAt || '');
+    if (!Number.isFinite(createdAt) || createdAt >= cutoff) return;
+    removed += order.photos.length;
+    freed += order.photos.reduce((sum, photo) => sum + (Number(photo && photo.size) || String(photo && photo.data || '').length), 0);
+    order.photos = [];
+    order.photoCleanupAt = new Date(now).toISOString();
+  });
+  return { removed, freed };
+}
+
+function isLocalStorageQuotaError(error) {
+  return !!error && (
+    error.code === 22 || error.code === 1014 ||
+    error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    /quota|storage.{0,20}(full|exceed)/i.test(String(error.message || ''))
+  );
+}
+
+function makeLocalStorageQuotaError(cause, charCount, compactedImages, removedPhotos) {
+  const error = new Error(
+    'This device browser storage is full. The order/invoice was not saved. Product thumbnails were compacted and eligible expired delivered-order photos were cleaned, but more space is still needed. Back up/sync this device and contact the administrator before retrying.'
+  );
+  error.name = 'StorageQuotaError';
+  error.code = 'LOCAL_STORAGE_QUOTA';
+  error.cause = cause;
+  error.requiredChars = charCount;
+  error.compactedOrderImages = compactedImages || 0;
+  error.removedExpiredPhotos = removedPhotos || 0;
+  return error;
+}
+
 const PRODUCT_PIECES_PER_ITEM_DEFAULTS = {
   'Suit 2 Pcs': 2,
   'Suit 3 Pcs': 3,
@@ -332,12 +397,24 @@ function reconcilePaymentLedger(data) {
 
 const DB = {
   _data: null,
+  _loading: false,
+  _storageQuotaError: null,
+  _lastSavedChars: 0,
 
   load() {
+    this._loading = true;
     const raw = localStorage.getItem(DB_KEY);
     if (raw) {
       try { this._data = JSON.parse(raw); }
       catch(e){ this._data = this._seed(); this.save(); }
+      // One-time migration: remove duplicated base64 thumbnails from old order
+      // lines. Product records still retain their original catalog images.
+      const compactedOrderImages = compactOrderItemImages(this._data);
+      if (compactedOrderImages) {
+        const saved = this.save();
+        if (!saved && this._storageQuotaError) console.warn('[Laundry POS] Local DB image compaction could not be persisted yet:', this._storageQuotaError.message);
+        else console.info(`[Laundry POS] Compacted ${compactedOrderImages} duplicated order thumbnails.`);
+      }
       // Migration: ensure new top-level tables exist
       const seed = this._seed();
     const now = '2024-01-01T00:00:00.000Z'; // Fixed date so remote data always overwrites local defaults on a fresh device!
@@ -437,11 +514,62 @@ const DB = {
     reconcilePaymentLedger(this._data);
     if (paymentLedgerBefore !== JSON.stringify({ orders: this._data.orders, paymentEvents: this._data.paymentEvents })) this.save();
 
+    this._loading = false;
     return this._data;
   },
 
-  save() {
-    localStorage.setItem(DB_KEY, JSON.stringify(this._data));
+  isStorageQuotaError(error) {
+    return !!error && (error.code === 'LOCAL_STORAGE_QUOTA' || isLocalStorageQuotaError(error));
+  },
+
+  storageStats(data = this._data) {
+    const sizes = {};
+    for (const [table, records] of Object.entries(data || {})) {
+      try { sizes[table] = JSON.stringify(records).length; }
+      catch (e) { sizes[table] = 0; }
+    }
+    return {
+      totalChars: Object.values(sizes).reduce((sum, size) => sum + size, 0),
+      tables: Object.entries(sizes).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([table, chars]) => ({ table, chars }))
+    };
+  },
+
+  save(data) {
+    const target = data && typeof data === 'object' ? data : this._data;
+    if (!target || typeof target !== 'object') throw new Error('Local database is not loaded.');
+    const compactedOrderImages = compactOrderItemImages(target);
+    let serialized;
+    try {
+      serialized = JSON.stringify(target);
+      localStorage.setItem(DB_KEY, serialized);
+    } catch (error) {
+      if (!isLocalStorageQuotaError(error)) throw error;
+      const cleanup = removeExpiredDeliveredOrderPhotos(target);
+      if (!cleanup.removed) {
+        const quotaError = makeLocalStorageQuotaError(error, serialized ? serialized.length : 0, compactedOrderImages, 0);
+        quotaError.storageStats = this.storageStats(target);
+        this._storageQuotaError = quotaError;
+        if (this._loading) return false;
+        throw quotaError;
+      }
+      try {
+        serialized = JSON.stringify(target);
+        localStorage.setItem(DB_KEY, serialized);
+      } catch (retryError) {
+        if (!isLocalStorageQuotaError(retryError)) throw retryError;
+        const quotaError = makeLocalStorageQuotaError(retryError, serialized ? serialized.length : 0, compactedOrderImages, cleanup.removed);
+        quotaError.storageStats = this.storageStats(target);
+        this._storageQuotaError = quotaError;
+        if (this._loading) return false;
+        throw quotaError;
+      }
+      console.warn(`[Laundry POS] Local storage recovery removed ${cleanup.removed} expired photos from delivered orders (${Math.round(cleanup.freed / 1024)} KB).`);
+      if (typeof toast === 'function') toast(`Freed storage by clearing ${cleanup.removed} expired delivered-order photo(s). Order and payment data were kept.`, 'warning');
+    }
+    if (target !== this._data) this._data = target;
+    this._lastSavedChars = serialized.length;
+    this._storageQuotaError = null;
+    return true;
   },
 
   reset() {
@@ -615,10 +743,23 @@ const DB = {
     record.id = record.id || (table[0] + Date.now().toString(36) + Math.floor(Math.random()*1000));
     record.createdAt = record.createdAt || stamp;
     record.updatedAt = record.updatedAt || stamp;
-    if (!Array.isArray(this._data[table])) this._data[table] = [];
-    this._data[table].push(record);
+    const hadTable = Array.isArray(this._data[table]);
+    if (!hadTable) this._data[table] = [];
+    const rows = this._data[table];
+    const previousPaymentEvents = table === 'orders'
+      ? JSON.parse(JSON.stringify(this._data.paymentEvents || []))
+      : null;
+    rows.push(record);
     if (table === 'orders') reconcileOrderPaymentLedger(this._data, record);
-    this.save();
+    try {
+      this.save();
+    } catch (error) {
+      const index = rows.indexOf(record);
+      if (index >= 0) rows.splice(index, 1);
+      if (!hadTable && !rows.length) delete this._data[table];
+      if (table === 'orders') this._data.paymentEvents = previousPaymentEvents;
+      throw error;
+    }
     return record;
   },
   update(table, id, patch) {
@@ -628,6 +769,9 @@ const DB = {
     patch = patch || {};
     const stamp = new Date().toISOString();
     const current = rows[i];
+    const previousPaymentEvents = table === 'orders'
+      ? JSON.parse(JSON.stringify(this._data.paymentEvents || []))
+      : null;
     const next = { ...current, ...patch, updatedAt: stamp };
     if (table === 'orders') {
       next.paymentsLog = mergePaymentReceipts(id,
@@ -647,14 +791,26 @@ const DB = {
     } else {
       rows[i] = next;
     }
-    this.save();
+    try {
+      this.save();
+    } catch (error) {
+      rows[i] = current;
+      if (table === 'orders') this._data.paymentEvents = previousPaymentEvents;
+      throw error;
+    }
     return rows[i];
   },
   remove(table, id) {
-    const i = this._data[table].findIndex(r => r.id === id);
+    const rows = this._data[table] || [];
+    const i = rows.findIndex(r => r.id === id);
     if (i === -1) return false;
-    this._data[table].splice(i, 1);
-    this.save();
+    const removed = rows.splice(i, 1)[0];
+    try {
+      this.save();
+    } catch (error) {
+      rows.splice(i, 0, removed);
+      throw error;
+    }
     return true;
   },
 
@@ -679,9 +835,16 @@ const DB = {
       }
     }
     
+    const previousCounter = this._data._counters.invoice;
     let nextVal = Math.max(this._data._counters.invoice || 1000, maxExisting) + 1;
     this._data._counters.invoice = nextVal;
-    this.save();
+    try {
+      this.save();
+    } catch (error) {
+      if (previousCounter == null) delete this._data._counters.invoice;
+      else this._data._counters.invoice = previousCounter;
+      throw error;
+    }
     return nextVal;
   },
 
@@ -948,31 +1111,22 @@ DB.load();
 
 /* === Auto-cleanup photos from delivered orders older than X days === */
 function cleanupOldPhotos(force) {
-  const s = DB.settings();
-  if (!force && s.photoAutoCleanup === false) return { removed: 0, freed: 0 };
-  const retentionDays = +s.photoRetentionDays || 30;
-  const cutoff = new Date(Date.now() - retentionDays * 86400000);
-  let removed = 0, freed = 0;
-  DB.all('orders').forEach(o => {
-    if (o.status !== 'delivered') return;
-    if (!o.photos || !o.photos.length) return;
-    const d = new Date(o.createdAt);
-    if (d < cutoff) {
-      freed += (o.photos || []).reduce((s,p) => s + (p.size||0), 0);
-      removed += o.photos.length;
-      DB.update('orders', o.id, { photos: [], photoCleanupAt: new Date().toISOString() });
-    }
-  });
-  return { removed, freed };
+  const result = removeExpiredDeliveredOrderPhotos(DB._data, Date.now(), !!force);
+  if (result.removed) DB.save();
+  return result;
 }
 
-/* Run auto-cleanup once per day */
+/* Run auto-cleanup once per day. A storage exception must never prevent POS boot. */
 (function autoCleanupCheck() {
-  const lastRun = localStorage.getItem('mrLaundryLastPhotoCleanup');
-  if (lastRun && Date.now() - new Date(lastRun).getTime() < 24*60*60*1000) return;
-  const result = cleanupOldPhotos(false);
-  if (result.removed > 0) console.log(`[Laundry POS] Auto-cleanup: removed ${result.removed} old photos (${Math.round(result.freed/1024)} KB freed)`);
-  localStorage.setItem('mrLaundryLastPhotoCleanup', new Date().toISOString());
+  try {
+    const lastRun = localStorage.getItem('mrLaundryLastPhotoCleanup');
+    if (lastRun && Date.now() - new Date(lastRun).getTime() < 24*60*60*1000) return;
+    const result = cleanupOldPhotos(false);
+    if (result.removed > 0) console.log(`[Laundry POS] Auto-cleanup: removed ${result.removed} old photos (${Math.round(result.freed/1024)} KB freed)`);
+    try { localStorage.setItem('mrLaundryLastPhotoCleanup', new Date().toISOString()); } catch (e) {}
+  } catch (error) {
+    console.warn('[Laundry POS] Photo cleanup was deferred:', error && error.message ? error.message : error);
+  }
 })();
 
 function brandLogoHTML(size = 40, rounded = true) {

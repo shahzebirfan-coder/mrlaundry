@@ -435,8 +435,7 @@ function openBackupRecovery() {
         if (typeof normalizeProductPiecesPerItem === 'function') {
           normalizeProductPiecesPerItem(parsedData.products);
         }
-        DB._data = parsedData;
-        DB.save();
+        DB.save(parsedData);
         try {
           DB._data.auditLog = DB._data.auditLog || [];
           DB._data.auditLog.push({

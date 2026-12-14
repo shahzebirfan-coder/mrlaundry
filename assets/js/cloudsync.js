@@ -240,6 +240,7 @@ const CLOUD = {
       // Freeze one consistent local snapshot. Writes that happen during this
       // async push are queued and sent again after this snapshot completes.
       const data = JSON.parse(JSON.stringify(DB._data));
+      if (typeof compactOrderItemImages === 'function') compactOrderItemImages(data);
       const version = Date.now();
       const myDeviceId = getDeviceId();
       const username = DB.currentUser()?.username || 'unknown';
@@ -336,7 +337,8 @@ const CLOUD = {
 
       this._lastAppliedVersion = version;
       this._needsPush = false;
-      localStorage.setItem(this.LAST_SYNC_KEY, new Date().toISOString());
+      try { localStorage.setItem(this.LAST_SYNC_KEY, new Date().toISOString()); }
+      catch (error) { console.warn('[CloudSync] Cloud push succeeded but local sync timestamp could not be stored:', error.message); }
       console.log(`[CloudSync] Pushed ${Object.keys(tableMeta).length} tables (${Math.round(totalSize/1024)}KB)`);
     } finally {
       this._syncing = false;
@@ -422,11 +424,11 @@ const CLOUD = {
       const remoteEvent = remotePaymentEvents.get(event.id);
       return !remoteEvent || cloudStableStringify(remoteEvent) !== cloudStableStringify(event);
     });
-    DB._data = merged;
     this._suppressPush = true;
-    try { DB.save(); } finally { this._suppressPush = false; }
+    try { DB.save(merged); } finally { this._suppressPush = false; }
     this._lastAppliedVersion = meta.version || Date.now();
-    localStorage.setItem(this.LAST_SYNC_KEY, new Date().toISOString());
+    try { localStorage.setItem(this.LAST_SYNC_KEY, new Date().toISOString()); }
+    catch (error) { console.warn('[CloudSync] Pull completed but local sync timestamp could not be stored:', error.message); }
     return true;
   },
 
@@ -609,8 +611,14 @@ async function reconnectCloudSync() {
       const rows = DB._data[table] || [];
       const i = rows.findIndex(r => r.id === id);
       if (i === -1) return false;
+      const original = rows[i];
       rows[i] = { id, _deleted: true, updatedAt: new Date().toISOString() };
-      DB.save();
+      try {
+        DB.save();
+      } catch (error) {
+        rows[i] = original;
+        throw error;
+      }
       return true;
     };
   }
@@ -644,10 +652,13 @@ async function reconnectCloudSync() {
       CLOUD.push().catch(e => console.warn('Push failed:', e));
     }, 1200);
   }
-  DB.save = function() {
-    origSave();
-    localStorage.setItem('mrLaundryLocalVersion', Date.now());
+  DB.save = function(data) {
+    const saved = origSave(data);
+    if (saved === false) return false;
+    try { localStorage.setItem('mrLaundryLocalVersion', Date.now()); }
+    catch (error) { console.warn('[CloudSync] Local version marker could not be stored:', error.message); }
     armPush();
+    return saved;
   };
   // Best-effort flush when the user leaves/closes the page —
   // so pending changes reach the cloud instead of dying with the tab.
@@ -779,7 +790,7 @@ function openCloudSyncManager() {
           if (typeof normalizeProductPiecesPerItem === 'function') {
             normalizeProductPiecesPerItem(remote.products);
           }
-          DB._data = remote; DB.save();
+          DB.save(remote);
           toast('Pulled from cloud. Reloading...','success');
           setTimeout(() => location.reload(), 1000);
         } catch(e) { log('❌ ' + e.message, 'error'); }

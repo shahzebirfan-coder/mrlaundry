@@ -110,6 +110,9 @@ const app = {
 
 // Boot
 window.addEventListener('DOMContentLoaded', () => {
+  if (DB._storageQuotaError && typeof toast === 'function') {
+    setTimeout(() => toast('Browser storage is still full. Invoice/order saves may be blocked; contact the administrator before creating more orders.', 'error'), 500);
+  }
   const saved = localStorage.getItem('mrLaundryTheme') || 'light';
   document.documentElement.dataset.theme = saved;
 

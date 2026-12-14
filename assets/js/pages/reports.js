@@ -104,7 +104,11 @@ function renderReportBody() {
   // Top products (using productImageHTML for proper rendering!)
   const itemMap = {};
   orders.forEach(o => (o.items||[]).forEach(it => {
-    if (!itemMap[it.name]) itemMap[it.name] = { name: it.name, qty: 0, total: 0, image: it.image, productId: it.productId };
+    if (!itemMap[it.name]) {
+      const currentProduct = it.productId ? DB.get('products', it.productId) : null;
+      const savedImage = typeof it.image === 'string' && /^data:image\//i.test(it.image) ? '' : it.image;
+      itemMap[it.name] = { name: it.name, qty: 0, total: 0, image: savedImage || (currentProduct && currentProduct.image) || '🧺', productId: it.productId };
+    }
     itemMap[it.name].qty += it.qty;
     itemMap[it.name].total += it.qty * it.price;
   }));

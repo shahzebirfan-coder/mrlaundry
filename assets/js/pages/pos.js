@@ -728,6 +728,7 @@ function openPaymentDialog(orderMeta) {
     </div>
 
     <div id="dueLine" style="padding:12px;background:var(--surface-alt);border-radius:8px;margin-bottom:10px;font-weight:600;text-align:center;font-size:15px;"></div>
+    <div id="orderSaveError" role="alert" aria-live="polite" style="display:none;margin:10px 0;padding:10px 12px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:13px;font-weight:600;"></div>
 
     <div class="modal-footer">
       <button class="btn btn-ghost" id="backBtn">← Back</button>
@@ -773,7 +774,11 @@ function openPaymentDialog(orderMeta) {
 
     $('#backBtn', m).onclick = () => { closeModal(); openBookingForm(); };
 
-    $('#confirmBtn', m).onclick = () => {
+    const confirmBtn = $('#confirmBtn', m);
+    const confirmBtnLabel = confirmBtn.innerHTML;
+    const orderSaveError = $('#orderSaveError', m);
+    confirmBtn.onclick = async () => {
+      if (confirmBtn.disabled) return;
       const paid = Math.max(0, +$('#paidInput', m).value || 0);
       const actualPaid = Math.min(tot.total, paid);
       const due = Math.max(0, tot.total - actualPaid);
@@ -787,38 +792,57 @@ function openPaymentDialog(orderMeta) {
         ? appendPaymentReceipt(null, actualPaid, paymentMethod, 'Initial payment received at booking', { at: paymentReceivedAt, recordedAt: paymentReceivedAt, source: 'pos' })
         : [];
 
-      const order = {
-        invoiceNo: DB.nextInvoiceNumber(),
-        items: posState.cart.map(i => ({ ...i, piecesPerItem: getPiecesPerItem(i), lineTotal: i.price * i.qty })),
-        customerId: posState.customerId,
-        subtotal: tot.subtotal,
-        discount: tot.totalDiscount,
-        manualDiscount: tot.manualDiscount,
-        loyaltyDiscount: tot.loyaltyDiscount,
-        loyaltyPercent: tot.loyaltyPercent,
-        discountType: posState.discountType,
-        discountValue: posState.discountValue,
-        tax: tot.tax,
-        total: tot.total,
-        paid: actualPaid,
-        paymentsLog: initialPaymentsLog,
-        createdAt: $('#backdateInput', m).value ? new Date($('#backdateInput', m).value).toISOString() : new Date().toISOString(),
-        due,
-        advance: paymentType === 'advance' ? actualPaid : 0,
-        paymentType,
-        isCredit: actualPaid === 0,
-        status: $('#payStatus', m).value,
-        paymentMethod,
-        deliveryDate: orderMeta.deliveryDate,
-        deliveryType: orderMeta.deliveryType,
-        bookingDate: orderMeta.bookingDate,
-        notes: orderMeta.notes,
-        cashierId: DB.currentUser().id,
-        cashierUsername: DB.currentUser().username,
-        cashierName: DB.currentUser().name,
-        branchId: (typeof getActiveBranchId === 'function') ? getActiveBranchId() : 'main'
-      };
-      const saved = DB.insert('orders', order);
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Saving invoice…';
+      orderSaveError.style.display = 'none';
+      orderSaveError.textContent = '';
+      let saved;
+      try {
+        const invoiceNo = DB.nextInvoiceNumber();
+        const order = {
+          invoiceNo,
+          items: posState.cart.map(i => ({ ...i, piecesPerItem: getPiecesPerItem(i), lineTotal: i.price * i.qty })),
+          customerId: posState.customerId,
+          subtotal: tot.subtotal,
+          discount: tot.totalDiscount,
+          manualDiscount: tot.manualDiscount,
+          loyaltyDiscount: tot.loyaltyDiscount,
+          loyaltyPercent: tot.loyaltyPercent,
+          discountType: posState.discountType,
+          discountValue: posState.discountValue,
+          tax: tot.tax,
+          total: tot.total,
+          paid: actualPaid,
+          paymentsLog: initialPaymentsLog,
+          createdAt: $('#backdateInput', m).value ? new Date($('#backdateInput', m).value).toISOString() : new Date().toISOString(),
+          due,
+          advance: paymentType === 'advance' ? actualPaid : 0,
+          paymentType,
+          isCredit: actualPaid === 0,
+          status: $('#payStatus', m).value,
+          paymentMethod,
+          deliveryDate: orderMeta.deliveryDate,
+          deliveryType: orderMeta.deliveryType,
+          bookingDate: orderMeta.bookingDate,
+          notes: orderMeta.notes,
+          cashierId: DB.currentUser().id,
+          cashierUsername: DB.currentUser().username,
+          cashierName: DB.currentUser().name,
+          branchId: (typeof getActiveBranchId === 'function') ? getActiveBranchId() : 'main'
+        };
+        saved = DB.insert('orders', order);
+        if (!saved || !saved.id) throw new Error('Order could not be saved');
+      } catch (error) {
+        console.error('[POS] Could not save order/invoice:', error);
+        confirmBtn.disabled = false;
+        confirmBtn.innerHTML = confirmBtnLabel;
+        orderSaveError.textContent = DB.isStorageQuotaError && DB.isStorageQuotaError(error)
+          ? 'Device storage is full. The order and payment were not saved and no invoice was created. Keep this screen open and contact the administrator; do not repeatedly retry.'
+          : 'The order could not be saved, so no invoice was created. Your cart is still here. Contact the administrator if the problem continues.';
+        orderSaveError.style.display = 'block';
+        try { orderSaveError.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+        return;
+      }
       // Auto-deduct hangers & shoppers from inventory
       if (typeof autoDeductInventory === 'function') {
         try {
@@ -829,7 +853,13 @@ function openPaymentDialog(orderMeta) {
       posState.cart = []; posState.discountValue = 0; posState.customerId = 'cu1';
       closeModal();
       toast('Order booked successfully!', 'success');
-      openInvoice(saved.id);
+      try {
+        await openInvoice(saved.id);
+      } catch (invoiceError) {
+        console.error('[POS] Order saved but invoice view could not be opened:', invoiceError);
+        const invoiceLabel = saved.invoiceNo ? `INV-${saved.invoiceNo}` : `#${String(saved.id).slice(-6).toUpperCase()}`;
+        toast(`Order ${invoiceLabel} was saved, but its invoice could not be opened. Find it in Orders and open it again.`, 'error');
+      }
     };
   }});
   return !!paymentModal;
