@@ -5,6 +5,31 @@
 
 const DB_KEY = 'mrLaundryDB';
 const SESSION_KEY = 'mrLaundrySession';
+const DB_COMPRESSION_PREFIX = 'MRLDZ1:';
+
+// LocalStorage is much smaller than the browser's overall origin quota. Keep
+// the synchronous DB API, but store its serialized snapshot compressed. Raw JSON
+// remains supported so existing devices migrate without deleting any records.
+function encodeStoredDatabase(json) {
+  if (typeof LZString === 'undefined' || typeof LZString.compressToBase64 !== 'function') return json;
+  try {
+    const candidate = DB_COMPRESSION_PREFIX + LZString.compressToBase64(json);
+    return candidate.length < json.length ? candidate : json;
+  } catch (error) {
+    console.warn('[Laundry POS] Database compression failed; retaining plain JSON for this write:', error);
+    return json;
+  }
+}
+
+function decodeStoredDatabase(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith(DB_COMPRESSION_PREFIX)) return JSON.parse(raw);
+  if (typeof LZString === 'undefined' || typeof LZString.decompressFromBase64 !== 'function') {
+    throw new Error('Compressed POS data was found, but its decoder is unavailable. Do not clear this browser data.');
+  }
+  const json = LZString.decompressFromBase64(raw.slice(DB_COMPRESSION_PREFIX.length));
+  if (typeof json !== 'string') throw new Error('Compressed POS data could not be decoded. The saved value was left untouched.');
+  return JSON.parse(json);
+}
 
 function isEmbeddedImageData(value) {
   return typeof value === 'string' && /^data:image\//i.test(value);
@@ -60,7 +85,7 @@ function isLocalStorageQuotaError(error) {
 
 function makeLocalStorageQuotaError(cause, charCount, compactedImages, removedPhotos) {
   const error = new Error(
-    'Device browser storage is full. This write was not saved. The app compacted duplicate order thumbnails and attempted cleanup of only eligible expired delivered-order photos; if none qualify, no photos are removed. Back up this device and contact the administrator before retrying.'
+    'Device browser storage is full. This write was not saved. The app tried compressing the database, compacting duplicate order thumbnails, and cleaning only eligible expired delivered-order photos; if none qualify, no photos are removed. Back up this device and contact the administrator before retrying.'
   );
   error.name = 'StorageQuotaError';
   error.code = 'LOCAL_STORAGE_QUOTA';
@@ -405,8 +430,19 @@ const DB = {
     this._loading = true;
     const raw = localStorage.getItem(DB_KEY);
     if (raw) {
-      try { this._data = JSON.parse(raw); }
-      catch(e){ this._data = this._seed(); this.save(); }
+      try { this._data = decodeStoredDatabase(raw); }
+      catch(e){
+        if (raw.startsWith(DB_COMPRESSION_PREFIX)) {
+          this._loading = false;
+          const safeError = new Error('Saved POS data could not be decoded. The original browser data was left untouched; do not clear it. Contact the administrator.');
+          safeError.cause = e;
+          console.error('[Laundry POS] Compressed local database was not modified:', e);
+          if (typeof alert === 'function') alert(safeError.message);
+          throw safeError;
+        }
+        this._data = this._seed();
+        this.save();
+      }
       // One-time migration: remove duplicated base64 thumbnails from old order
       // lines. Product records still retain their original catalog images.
       const compactedOrderImages = compactOrderItemImages(this._data);
@@ -514,6 +550,25 @@ const DB = {
     reconcilePaymentLedger(this._data);
     if (paymentLedgerBefore !== JSON.stringify({ orders: this._data.orders, paymentEvents: this._data.paymentEvents })) this.save();
 
+    // Migrate an existing plain-JSON database in place when compression makes it
+    // smaller. This replacement is non-destructive: if the browser rejects it,
+    // the original localStorage value remains and the app can still load it.
+    try {
+      const currentRaw = localStorage.getItem(DB_KEY);
+      if (currentRaw && !currentRaw.startsWith(DB_COMPRESSION_PREFIX)) {
+        const json = JSON.stringify(this._data);
+        const compressed = encodeStoredDatabase(json);
+        if (compressed.startsWith(DB_COMPRESSION_PREFIX) && compressed.length < currentRaw.length) {
+          localStorage.setItem(DB_KEY, compressed);
+          this._lastSavedChars = compressed.length;
+          this._storageQuotaError = null;
+          console.info(`[Laundry POS] Compressed the local database from ${currentRaw.length} to ${compressed.length} characters.`);
+        }
+      }
+    } catch (error) {
+      console.warn('[Laundry POS] Could not persist the compressed database migration; original local data was kept:', error && error.message ? error.message : error);
+    }
+
     this._loading = false;
     return this._data;
   },
@@ -539,25 +594,30 @@ const DB = {
     if (!target || typeof target !== 'object') throw new Error('Local database is not loaded.');
     const compactedOrderImages = compactOrderItemImages(target);
     let serialized;
-    try {
+    let storedValue;
+    const prepareStoredValue = () => {
       serialized = JSON.stringify(target);
-      localStorage.setItem(DB_KEY, serialized);
+      storedValue = encodeStoredDatabase(serialized);
+    };
+    try {
+      prepareStoredValue();
+      localStorage.setItem(DB_KEY, storedValue);
     } catch (error) {
       if (!isLocalStorageQuotaError(error)) throw error;
       const cleanup = removeExpiredDeliveredOrderPhotos(target);
       if (!cleanup.removed) {
-        const quotaError = makeLocalStorageQuotaError(error, serialized ? serialized.length : 0, compactedOrderImages, 0);
+        const quotaError = makeLocalStorageQuotaError(error, storedValue ? storedValue.length : (serialized ? serialized.length : 0), compactedOrderImages, 0);
         quotaError.storageStats = this.storageStats(target);
         this._storageQuotaError = quotaError;
         if (this._loading) return false;
         throw quotaError;
       }
       try {
-        serialized = JSON.stringify(target);
-        localStorage.setItem(DB_KEY, serialized);
+        prepareStoredValue();
+        localStorage.setItem(DB_KEY, storedValue);
       } catch (retryError) {
         if (!isLocalStorageQuotaError(retryError)) throw retryError;
-        const quotaError = makeLocalStorageQuotaError(retryError, serialized ? serialized.length : 0, compactedOrderImages, cleanup.removed);
+        const quotaError = makeLocalStorageQuotaError(retryError, storedValue ? storedValue.length : (serialized ? serialized.length : 0), compactedOrderImages, cleanup.removed);
         quotaError.storageStats = this.storageStats(target);
         this._storageQuotaError = quotaError;
         if (this._loading) return false;
@@ -567,7 +627,7 @@ const DB = {
       if (typeof toast === 'function') toast(`Freed storage by clearing ${cleanup.removed} expired delivered-order photo(s). Order and payment data were kept.`, 'warning');
     }
     if (target !== this._data) this._data = target;
-    this._lastSavedChars = serialized.length;
+    this._lastSavedChars = storedValue.length;
     this._storageQuotaError = null;
     return true;
   },

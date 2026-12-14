@@ -170,11 +170,20 @@ function showStorageStatus() {
     const largestTables = dbStats && Array.isArray(dbStats.tables)
       ? dbStats.tables.slice(0, 5).map(row => `${row.table}: ${Math.round(row.chars / 1024)} KB`).join('\n')
       : 'Not available';
+    let storedDBChars = 0;
+    let dbIsCompressed = false;
+    try {
+      const storedDB = localStorage.getItem('mrLaundryDB') || '';
+      storedDBChars = storedDB.length;
+      dbIsCompressed = storedDB.startsWith('MRLDZ1:');
+    } catch (e) {}
     const msg = `📊 Browser Storage Status:\n\n` +
       `✅ Persistent: ${info.isPersistent ? 'YES — data will not be auto-cleared' : 'NO — browser may clear data'}\n` +
       `📦 Origin storage used: ${info.used} KB\n` +
       `💾 Estimated origin quota: ${info.quota} MB (about ${remainingMB.toFixed(1)} MB remaining)\n` +
-      (dbStats ? `\nLocal POS data: about ${Math.round(dbStats.totalChars / 1024)} KB\nLargest tables:\n${largestTables}\n` : '') +
+      (dbStats ? `\nLocal POS data (uncompressed estimate): about ${Math.round(dbStats.totalChars / 1024)} KB\n` +
+        `Saved POS database key: about ${Math.round(storedDBChars / 1024)} KB (${dbIsCompressed ? 'compressed' : 'plain JSON'})\n` +
+        `Largest tables:\n${largestTables}\n` : '') +
       `\n${info.isPersistent ? 'Storage persistence is enabled; it does not increase localStorage capacity.' : '⚠️ Persistent storage is not enabled; browser may clear data.'}`;
     alert(msg);
   });
